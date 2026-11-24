@@ -10,7 +10,7 @@ import * as Sharing from 'expo-sharing';
 import { v4 as uuidv4 } from 'uuid';
 import { materializeProjectFiles } from "../../lib/projectMaterializer";
 import { loadChatHistorySettings } from "../../lib/chatPrivacySettings";
-import { shouldStronglyRedactPath } from "../../lib/promptSanitizer";
+import { containsArchiveCredential } from "../../lib/secretRedaction";
 
 // ✅ Phase 1 Step 3: normalizePath aus lib/validators statt utils/chatValidation
 import { normalizePath, Validators, validateZipImport } from '../../lib/validators';
@@ -22,274 +22,159 @@ import {
   deserializeProjectStoragePayload,
   encryptProjectStoragePayload,
   looksLikeEncryptedProjectStoragePayload,
+  ProjectStorageKeyError,
+  getEncryptedProjectStorageBytes,
 } from "./projectStorageCrypto";
 
 import {
   PROJECT_STORAGE_KEY, CACHE_DIR,
-  PROJECT_STORAGE_CHUNK_KEY_PREFIX,
-  PROJECT_STORAGE_CHUNK_MAX_BYTES,
   isBinaryFilePath, stripBase64Prefix, trimChatHistory,
   ensureChatHistoryHasIds,
   readDirectoryRecursive,
   assertProjectStoragePayloadSafe,
   getUtf8ByteSize,
+  PROJECT_STORAGE_HARD_LIMIT_BYTES,
 } from "./persistenceHelpers";
+import {
+  ProjectStorageReadError,
+  pruneProjectChunks,
+  readProjectPayload,
+  writeProjectPayload,
+} from "./projectStorageGenerations";
 
-type ChunkedProjectStorageManifest = {
-  type: "k1w1-project-storage-chunk-manifest";
-  version: 1;
-  chunkCount: number;
-  chunkKeyPrefix: string;
-  chunkBytes: number[];
-  totalBytes: number;
-};
+let pendingStorageOperation: Promise<unknown> = Promise.resolve();
 
-const isChunkManifest = (value: unknown): value is ChunkedProjectStorageManifest => {
-  if (!value || typeof value !== "object") return false;
-  const candidate = value as Partial<ChunkedProjectStorageManifest>;
-  return (
-    candidate.type === "k1w1-project-storage-chunk-manifest" &&
-    candidate.version === 1 &&
-    typeof candidate.chunkCount === "number" &&
-    candidate.chunkCount >= 1 &&
-    typeof candidate.chunkKeyPrefix === "string" &&
-    Array.isArray(candidate.chunkBytes)
-  );
-};
+function withProjectStorage<T>(operation: () => Promise<T>): Promise<T> {
+  const pending = pendingStorageOperation.then(operation);
+  pendingStorageOperation = pending.catch(() => undefined);
+  return pending;
+}
 
-const createChunkKey = (index: number): string => `${PROJECT_STORAGE_CHUNK_KEY_PREFIX}${index}`;
-const isHighSurrogateCodeUnit = (value: number): boolean => value >= 0xd800 && value <= 0xdbff;
-const chunkPayloadByBytes = (payload: string, maxBytes: number): string[] => {
-  if (payload.length === 0) return [""];
-  const chunks: string[] = [];
-  let cursor = 0;
-  while (cursor < payload.length) {
-    let next = Math.min(payload.length, cursor + maxBytes);
-    if (getUtf8ByteSize(payload.slice(cursor, next)) > maxBytes) {
-      let low = cursor + 1;
-      let high = next;
-      while (low <= high) {
-        const mid = Math.floor((low + high) / 2);
-        const bytes = getUtf8ByteSize(payload.slice(cursor, mid));
-        if (bytes <= maxBytes) {
-          low = mid + 1;
-        } else {
-          high = mid - 1;
+async function persistProject(project: ProjectData, requireExistingKey: boolean): Promise<void> {
+  const { persist: persistChat, retention } = await loadChatHistorySettings();
+  const projectToSave: ProjectData = {
+    ...project,
+    chatHistory: persistChat ? trimChatHistory(project.chatHistory ?? [], retention) : [],
+  };
+  delete projectToSave.messages;
+  const serialized = JSON.stringify(projectToSave);
+  const cleartext = assertProjectStoragePayloadSafe(serialized);
+  const encrypted = await encryptProjectStoragePayload(serialized, { requireExistingKey });
+  const ciphertext = assertProjectStoragePayloadSafe(encrypted);
+  await writeProjectPayload(encrypted);
+
+  if (cleartext.nearLimit || ciphertext.nearLimit) {
+    logger.warn("[projectStorage] Projektzustand nahe Storage-Limit gespeichert", {
+      plaintextBytes: cleartext.bytes,
+      persistedBytes: ciphertext.bytes,
+    });
+  }
+}
+
+export const saveProjectToStorage = (project: ProjectData, options?: { replace?: boolean; recover?: boolean }): Promise<void> =>
+  withProjectStorage(async () => {
+    try {
+      // Keep every active chunk until the new manifest has been committed. Unknown
+      // roots may only be replaced by an explicit import or reset.
+      const previous = await readProjectPayload().catch((error: unknown) => {
+        if (!options?.recover || !(error instanceof ProjectStorageReadError) || error.code !== "corrupt") throw error;
+        return null;
+      });
+      if (previous?.payload != null && !options?.recover) {
+        const { projectString } = await deserializeProjectStoragePayload(previous.payload);
+        const active = decodeProject(projectString);
+        if (!options?.replace && active.id && project.id && active.id !== project.id) {
+          throw new Error("Das zu speichernde Projekt ist nicht mehr aktiv.");
+        }
+        if (!options?.replace && Date.parse(active.lastModified) > Date.parse(project.lastModified)) {
+          throw new Error("Ein neuerer Stand ist bereits gespeichert.");
         }
       }
-      next = high;
+      if (previous) await pruneProjectChunks(previous.activeKeys);
+      const encrypted = previous?.payload != null && looksLikeEncryptedProjectStoragePayload(previous.payload);
+      await persistProject(project, encrypted);
+    } catch (error) {
+      logger.error("[projectStorage] Fehler beim Speichern", { err: error });
+      const reason = error instanceof Error ? error.message : "Unbekannter Speicherfehler";
+      throw new Error(`Projekt konnte nicht gespeichert werden: ${reason}`);
     }
-    if (
-      next < payload.length &&
-      next > cursor &&
-      isHighSurrogateCodeUnit(payload.charCodeAt(next - 1))
-    ) {
-      next -= 1;
-    }
-    if (next === cursor) {
-      throw new Error("Projekt-Payload konnte nicht sicher in Storage-Chunks aufgeteilt werden.");
-    }
-    chunks.push(payload.slice(cursor, next));
-    cursor = next;
-  }
-  return chunks;
-};
+  });
 
-const cleanupChunkKeys = async (): Promise<void> => {
-  const keys = await AsyncStorage.getAllKeys();
-  const staleChunkKeys = keys.filter((key) => key.startsWith(PROJECT_STORAGE_CHUNK_KEY_PREFIX));
-  if (staleChunkKeys.length > 0) {
-    await AsyncStorage.multiRemove(staleChunkKeys);
+function decodeProject(projectString: string): ProjectData & { messages?: ChatMessage[] } {
+  const project = JSON.parse(projectString);
+  if (
+    !project || typeof project !== "object" || Array.isArray(project) ||
+    typeof project.name !== "string" ||
+    (project.files != null && (!Array.isArray(project.files) || project.files.some(
+      (file: unknown) => !file || typeof file !== "object" || !("path" in file) || !("content" in file) ||
+        typeof file.path !== "string" || typeof file.content !== "string",
+    )))
+  ) {
+    throw new Error("Ungültiges Projektformat.");
   }
-};
 
-const readPersistedProjectPayload = async (): Promise<string | null> => {
-  const rootPayload = await AsyncStorage.getItem(PROJECT_STORAGE_KEY);
-  if (!rootPayload) return null;
-  let parsed: unknown = null;
+  project.files ??= [];
+  project.chatHistory = ensureChatHistoryHasIds(project.chatHistory ?? project.messages ?? []);
+  return project;
+}
+
+export const loadProjectFromStorage = (): Promise<ProjectData | null> => withProjectStorage(async () => {
+  let persisted: Awaited<ReturnType<typeof readProjectPayload>>;
   try {
-    parsed = JSON.parse(rootPayload);
-  } catch {
-    return rootPayload;
-  }
-  if (!isChunkManifest(parsed)) {
-    return rootPayload;
-  }
-  const manifest = parsed;
-  const chunkKeys = Array.from({ length: manifest.chunkCount }, (_, index) => createChunkKey(index));
-  const chunkEntries = await AsyncStorage.multiGet(chunkKeys);
-  const chunkMap = new Map(chunkEntries);
-  const missingChunkKey = chunkKeys.find((key) => typeof chunkMap.get(key) !== "string");
-  if (missingChunkKey) {
-    throw new Error(`Gespeicherter Projektstand ist unvollstaendig (fehlender Storage-Chunk: ${missingChunkKey}).`);
-  }
-  return chunkKeys.map((key) => chunkMap.get(key) as string).join("");
-};
-
-const writePersistedProjectPayload = async (payload: string): Promise<void> => {
-  const payloadBytes = getUtf8ByteSize(payload);
-  if (payloadBytes <= PROJECT_STORAGE_CHUNK_MAX_BYTES) {
-    await AsyncStorage.setItem(PROJECT_STORAGE_KEY, payload);
-    await cleanupChunkKeys();
-    return;
-  }
-  const chunks = chunkPayloadByBytes(payload, PROJECT_STORAGE_CHUNK_MAX_BYTES);
-  const chunkEntries = chunks.map((chunk, index) => [createChunkKey(index), chunk] as const);
-  await AsyncStorage.multiSet(chunkEntries as [string, string][]);
-  const manifest: ChunkedProjectStorageManifest = {
-    type: "k1w1-project-storage-chunk-manifest",
-    version: 1,
-    chunkCount: chunkEntries.length,
-    chunkKeyPrefix: PROJECT_STORAGE_CHUNK_KEY_PREFIX,
-    chunkBytes: chunks.map((chunk) => getUtf8ByteSize(chunk)),
-    totalBytes: payloadBytes,
-  };
-  await AsyncStorage.setItem(PROJECT_STORAGE_KEY, JSON.stringify(manifest));
-  const keys = await AsyncStorage.getAllKeys();
-  const staleChunkKeys = keys
-    .filter((key) => key.startsWith(PROJECT_STORAGE_CHUNK_KEY_PREFIX))
-    .filter((key) => !chunkEntries.some(([chunkKey]) => chunkKey === key));
-  if (staleChunkKeys.length > 0) {
-    await AsyncStorage.multiRemove(staleChunkKeys);
-  }
-};
-
-const encryptProjectStoragePayloadOrPlaintextFallback = async (
-  projectString: string,
-): Promise<{ payload: string; encrypted: boolean }> => {
-  try {
-    return { payload: await encryptProjectStoragePayload(projectString), encrypted: true };
+    persisted = await readProjectPayload();
   } catch (error) {
-    logger.warn("[projectStorage] Projekt-Persistenz-Crypto nicht verfügbar; Legacy-Plaintext-Fallback aktiviert", {
-      err: error,
-    });
-    return { payload: projectString, encrypted: false };
+    if (error instanceof ProjectStorageReadError) throw error;
+    throw new ProjectStorageReadError("unreadable", "Gespeicherter Projektstand konnte nicht gelesen werden.");
   }
-};
-
-export const saveProjectToStorage = async (project: ProjectData): Promise<void> => {
-  try {
-    const { persist: persistChat, retention } = await loadChatHistorySettings();
-
-    const projectToSave: ProjectData = {
-      ...project,
-      chatHistory: persistChat ? trimChatHistory(project.chatHistory ?? [], retention) : [],
-    };
-    const projectString = JSON.stringify(projectToSave);
-    const plaintextPayloadState = assertProjectStoragePayloadSafe(projectString);
-
-    const { payload: persistedProjectString, encrypted } = await encryptProjectStoragePayloadOrPlaintextFallback(projectString);
-    const persistedPayloadState = assertProjectStoragePayloadSafe(persistedProjectString);
-    await writePersistedProjectPayload(persistedProjectString);
-
-    if (plaintextPayloadState.nearLimit || persistedPayloadState.nearLimit) {
-      logger.warn("[projectStorage] Projektzustand nahe Storage-Limit gespeichert", {
-        projectName: project.name,
-        plaintextBytes: plaintextPayloadState.bytes,
-        persistedBytes: persistedPayloadState.bytes,
-        encrypted,
-      });
-    } else {
-      logger.info(encrypted ? '💾 Projekt verschlüsselt gespeichert:' : '💾 Projekt gespeichert:', project.name);
-    }
-  } catch (error) {
-    logger.error("[projectStorage] Fehler beim Speichern", { err: error });
-    throw new Error('Projekt konnte nicht gespeichert werden');
-  }
-};
-
-export const loadProjectFromStorage = async (): Promise<ProjectData | null> => {
-  let rawStoragePayload: string | null = null;
-  let hasProjectStorageRoot = false;
-  try {
-    hasProjectStorageRoot = Boolean(await AsyncStorage.getItem(PROJECT_STORAGE_KEY));
-    rawStoragePayload = await readPersistedProjectPayload();
-    if (!rawStoragePayload) {
-      logger.info('📂 Kein gespeichertes Projekt gefunden');
-      return null;
-    }
-
-    const { projectString: persistedProjectString, migratedFromPlaintext } =
-      await deserializeProjectStoragePayload(rawStoragePayload);
-    const project = JSON.parse(persistedProjectString);
-    logger.info('📖 Projekt geladen:', project.name);
-
-    if (!project.files) {
-      project.files = [];
-      logger.info('🔧 files Array repariert');
-    }
-
-    if (!project.chatHistory) {
-      // Repariere alte Speicherstände
-      // Migration: Alte 'messages' Property zu 'chatHistory'
-      const projectWithMessages = project as ProjectData & { messages?: ChatMessage[] };
-      project.chatHistory = projectWithMessages.messages || [];
-      logger.info('🔧 chatHistory Array repariert');
-    }
-
-
-
-    // Migration/Repair: older chat entries may miss id/timestamp
-    project.chatHistory = ensureChatHistoryHasIds(project.chatHistory);
-
-    try {
-      const { persist: persistChat, retention } = await loadChatHistorySettings();
-      project.chatHistory = persistChat
-        ? trimChatHistory(project.chatHistory ?? [], retention)
-        : [];
-    } catch {
-      // best-effort
-    }
-
-    if (migratedFromPlaintext) {
-      await saveProjectToStorage(project).catch((migrationError: unknown) => {
-        logger.warn("[projectStorage] Plaintext-Migration übersprungen; geladener Stand bleibt nutzbar", {
-          err: migrationError,
-        });
-      });
-    }
-    return project;
-  } catch (error) {
-    logger.error("[projectStorage] Fehler beim Laden", { err: error });
-    if (rawStoragePayload && looksLikeEncryptedProjectStoragePayload(rawStoragePayload)) {
-      throw new Error(
-        "Verschluesseltes Projekt konnte nicht entschluesselt werden (Key/Decrypt-Fehler). Bitte Daten wiederherstellen statt automatisch zu ueberschreiben.",
-      );
-    }
-    if (rawStoragePayload || hasProjectStorageRoot) {
-      throw new Error(
-        "Gespeicherter unverschluesselter Projektstand ist beschaedigt oder unlesbar. Bitte Daten wiederherstellen statt automatisch zu ueberschreiben.",
-      );
-    }
+  if (persisted.payload === null) {
+    await pruneProjectChunks([]);
     return null;
   }
-};
 
-export const clearProjectFromStorage = async (): Promise<void> => {
+  const encrypted = looksLikeEncryptedProjectStoragePayload(persisted.payload);
+  let project: ProjectData;
   try {
-    await AsyncStorage.removeItem(PROJECT_STORAGE_KEY);
-    await cleanupChunkKeys();
-    logger.info('🗑️ Projekt aus Storage gelöscht');
+    const { projectString } = await deserializeProjectStoragePayload(persisted.payload);
+    project = decodeProject(projectString);
   } catch (error) {
-    logger.error("[projectStorage] Fehler beim Löschen", { err: error });
-    throw new Error('Projekt konnte nicht gelöscht werden');
+    if (error instanceof ProjectStorageKeyError) {
+      throw new ProjectStorageReadError("key-unavailable", `Verschluesseltes Projekt konnte nicht entschluesselt werden. ${error.message}`);
+    }
+    throw new ProjectStorageReadError("corrupt", encrypted
+      ? "Verschluesseltes Projekt konnte nicht entschluesselt werden. Bitte Daten wiederherstellen."
+      : "Gespeicherter unverschluesselter Projektstand ist beschaedigt oder unlesbar.");
   }
-};
 
-export const scrubChatHistoryFromStoredProject = async (): Promise<void> => {
-  const rawStoragePayload = await readPersistedProjectPayload();
-  if (!rawStoragePayload) return;
-
-  const { projectString } = await deserializeProjectStoragePayload(rawStoragePayload);
-  const parsed = JSON.parse(projectString) as ProjectData & { messages?: ChatMessage[] };
-  parsed.chatHistory = [];
-  if (Array.isArray(parsed.messages)) {
-    delete parsed.messages;
+  await pruneProjectChunks(persisted.activeKeys);
+  try {
+    const { persist, retention } = await loadChatHistorySettings();
+    project.chatHistory = persist ? trimChatHistory(project.chatHistory, retention) : [];
+    if (!encrypted) await persistProject(project, false);
+  } catch {
+    // Leave a readable legacy record active if the migration or privacy setting read fails.
+    if (!encrypted) logger.warn("[projectStorage] Verschlüsselung des Altbestands ausstehend.");
   }
-  const scrubbedPayload = JSON.stringify(parsed);
-  const { payload } = await encryptProjectStoragePayloadOrPlaintextFallback(scrubbedPayload);
-  await writePersistedProjectPayload(payload);
-};
+  return project;
+});
+
+export const clearProjectFromStorage = (): Promise<void> => withProjectStorage(async () => {
+  await AsyncStorage.removeItem(PROJECT_STORAGE_KEY);
+  await pruneProjectChunks([]);
+});
+
+export const scrubChatHistoryFromStoredProject = (): Promise<void> => withProjectStorage(async () => {
+  const { payload, activeKeys } = await readProjectPayload();
+  if (payload === null) return;
+
+  const { projectString, migratedFromPlaintext } = await deserializeProjectStoragePayload(payload);
+  const project = decodeProject(projectString);
+  project.chatHistory = [];
+  delete project.messages;
+  await pruneProjectChunks(activeKeys);
+  const encrypted = await encryptProjectStoragePayload(JSON.stringify(project), { requireExistingKey: !migratedFromPlaintext });
+  assertProjectStoragePayloadSafe(encrypted);
+  await writeProjectPayload(encrypted);
+});
 
 // === ECHTE ZIP-FUNKTIONEN ===
 export const exportProjectAsZipFile = async (
@@ -297,13 +182,16 @@ export const exportProjectAsZipFile = async (
 ): Promise<{
   projectName: string;
   fileCount: number;
+  skippedFileCount: number;
   messageCount: number;
 }> => {
-  logger.info('🎯 Export-Anfrage für:', project.name);
-  const projectName = project.name.replace(/[\s\/]+/g, '_') || 'projekt';
-  const tempDir = CACHE_DIR + 'projekt-export/';
-  const zipPath = FileSystem.cacheDirectory + `${projectName}.zip`;
-  const exportRootPath = tempDir.endsWith('/') ? tempDir : `${tempDir}/`;
+  const projectName = project.name.replace(/[^\p{L}\p{N}._-]+/gu, '_').slice(0, 100) || 'projekt';
+  const operationDir = CACHE_DIR + `export-${uuidv4()}/`;
+  const exportRootPath = operationDir + 'files/';
+  const zipPath = operationDir + `${projectName}.zip`;
+  const paths = new Set<string>();
+  let exported = 0;
+  let skipped = 0;
 
   const resolveCanonicalExportWritePath = (rawPath: string): { normalizedPath: string; writePath: string } => {
     if (typeof rawPath !== 'string' || rawPath.trim().length === 0) {
@@ -324,7 +212,7 @@ export const exportProjectAsZipFile = async (
       /^[a-zA-Z]:/.test(trimmedRawPath) ||
       trimmedRawPath.startsWith('\\\\');
 
-    if (hasInvalidSegments || hasAbsoluteOrRootedPrefix || normalizedPath.includes('\0')) {
+    if (hasInvalidSegments || hasAbsoluteOrRootedPrefix || normalizedPath.includes('\0') || pathSegments.some((segment) => /[%?#]/.test(segment))) {
       throw new Error(`Unsicherer ZIP-Exportpfad erkannt: ${rawPath}`);
     }
 
@@ -334,22 +222,22 @@ export const exportProjectAsZipFile = async (
     };
   };
   for (const rawFile of project.files ?? []) {
-    resolveCanonicalExportWritePath(String(rawFile?.path ?? ''));
+    const { normalizedPath } = resolveCanonicalExportWritePath(String(rawFile?.path ?? ''));
+    if (paths.has(normalizedPath)) throw new Error(`Doppelter ZIP-Exportpfad: ${normalizedPath}`);
+    paths.add(normalizedPath);
   }
   const projectFiles = materializeProjectFiles(project.files, { name: project.name, slug: project.slug ?? project.name, packageName: project.packageName });
 
   try {
-    await FileSystem.deleteAsync(tempDir, { idempotent: true });
-    await FileSystem.deleteAsync(zipPath, { idempotent: true });
-    await FileSystem.makeDirectoryAsync(tempDir, { intermediates: true });
+    await FileSystem.makeDirectoryAsync(exportRootPath, { intermediates: true });
 
     for (const file of projectFiles) {
       const contentString =
         typeof file.content === 'string' ? file.content : JSON.stringify(file.content, null, 2);
       const { normalizedPath, writePath } = resolveCanonicalExportWritePath(file.path);
 
-      if (shouldStronglyRedactPath(normalizedPath)) {
-        logger.warn('[projectStorage] Sensitive Datei vom ZIP-Export ausgeschlossen', { path: normalizedPath });
+      if (containsArchiveCredential(normalizedPath, contentString)) {
+        skipped += 1;
         continue;
       }
 
@@ -371,10 +259,11 @@ export const exportProjectAsZipFile = async (
           encoding: FileSystem.EncodingType.UTF8,
         });
       }
+      exported += 1;
+    }
+    if (!exported) throw new Error("Keine exportierbaren Dateien gefunden. Zugangsdaten wurden ausgeschlossen.");
 
-}
-
-    const resultPath = await zip(tempDir, zipPath);
+    const resultPath = await zip(exportRootPath, zipPath);
     const shareableUri = resultPath.startsWith('file://') ? resultPath : `file://${resultPath}`;
 
     if (!(await Sharing.isAvailableAsync())) {
@@ -389,19 +278,17 @@ export const exportProjectAsZipFile = async (
 
     return {
       projectName: project.name || 'Unbenannt',
-      fileCount: (project.files || []).length,
-      messageCount: (project.chatHistory || []).length,
+      fileCount: exported,
+      skippedFileCount: skipped,
+      messageCount: 0,
     };
   } catch (error: unknown) {
     logger.error("[projectStorage] Fehler beim ZIP-Export", { err: error });
     const errorMessage = error instanceof Error ? error.message : 'ZIP-Export fehlgeschlagen';
     throw new Error(errorMessage);
   } finally {
-    await FileSystem.deleteAsync(tempDir, { idempotent: true }).catch((cleanupError: unknown) => {
-      logger.warn("[projectStorage] Temp-Dir cleanup failed", { err: cleanupError });
-    });
-    await FileSystem.deleteAsync(zipPath, { idempotent: true }).catch((cleanupError: unknown) => {
-      logger.warn("[projectStorage] Temp-ZIP cleanup failed", { err: cleanupError });
+    await FileSystem.deleteAsync(operationDir, { idempotent: true }).catch(() => {
+      logger.warn("[projectStorage] Temporärer ZIP-Export konnte nicht bereinigt werden.");
     });
   }
 };
@@ -413,7 +300,8 @@ export const importProjectFromZipFile = async (): Promise<{
   metadata?: Record<string, unknown>;
 }> => {
   const MAX_ZIP_ARCHIVE_BYTES = 25 * 1024 * 1024;
-  const MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES = 25 * 1024 * 1024;
+  const extractionDir = CACHE_DIR + `import-${uuidv4()}/`;
+  let pickedCacheCopy: string | undefined;
 
   try {
     const result = await DocumentPicker.getDocumentAsync({
@@ -427,11 +315,11 @@ export const importProjectFromZipFile = async (): Promise<{
 
     const zipAsset = result.assets[0];
 
+    if (FileSystem.cacheDirectory && zipAsset.uri.startsWith(FileSystem.cacheDirectory + 'DocumentPicker/')) {
+      pickedCacheCopy = zipAsset.uri;
+    }
     const zipInfo = await FileSystem.getInfoAsync(zipAsset.uri);
-    const zipSizeBytes =
-      typeof zipAsset.size === 'number' && zipAsset.size > 0
-        ? zipAsset.size
-        : (zipInfo as { size?: number }).size ?? 0;
+    const zipSizeBytes = zipInfo.exists && !zipInfo.isDirectory ? zipInfo.size : 0;
 
     if (!Number.isFinite(zipSizeBytes) || zipSizeBytes <= 0) {
       throw new Error('ZIP-Datei ist leer oder Größe nicht lesbar');
@@ -446,7 +334,7 @@ export const importProjectFromZipFile = async (): Promise<{
     const archiveInspection = await inspectZipArchiveFromUri(zipAsset.uri, {
       maxEntries: Validators.constants.MAX_FILES_IN_ZIP,
       maxFileBytes: Validators.constants.MAX_FILE_SIZE_BYTES,
-      maxTotalUncompressedBytes: MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES,
+      maxTotalUncompressedBytes: PROJECT_STORAGE_HARD_LIMIT_BYTES,
     });
 
     if (!archiveInspection.valid) {
@@ -462,13 +350,10 @@ export const importProjectFromZipFile = async (): Promise<{
       );
     }
 
-    await FileSystem.deleteAsync(CACHE_DIR, { idempotent: true });
-    await FileSystem.makeDirectoryAsync(CACHE_DIR, { intermediates: true });
+    await FileSystem.makeDirectoryAsync(extractionDir, { intermediates: true });
+    await unzip(zipAsset.uri, extractionDir);
 
-    logger.info('📦 Entpacke...');
-    await unzip(zipAsset.uri, CACHE_DIR);
-
-    const newFiles = await readDirectoryRecursive(CACHE_DIR);
+    const newFiles = await readDirectoryRecursive(extractionDir);
     if (newFiles.length === 0) throw new Error('ZIP enthält keine Dateien');
 
     // ✅ SICHERHEIT: Zusätzliche ZIP-Validierung
@@ -493,6 +378,11 @@ export const importProjectFromZipFile = async (): Promise<{
       throw new Error(errorMsg);
     }
 
+    const expectedPaths = new Set(archiveInspection.entries.map((entry) => entry.path));
+    for (const file of newFiles) {
+      if (!expectedPaths.delete(file.path)) throw new Error("Entpackte Dateien stimmen nicht mit dem ZIP-Verzeichnis überein.");
+    }
+    if (expectedPaths.size) throw new Error("Das ZIP-Archiv wurde unvollständig entpackt.");
     const validatedFiles = zipValidation.validFiles;
     const newName = zipAsset.name.replace(/\.zip$/i, '') || 'Importiertes Projekt';
 
@@ -505,7 +395,9 @@ export const importProjectFromZipFile = async (): Promise<{
       lastModified: new Date().toISOString(),
     };
 
-    logger.info(`✅ ZIP-Import erfolgreich: ${validatedFiles.length} Dateien validiert (strict all-or-nothing)`);
+    if (getEncryptedProjectStorageBytes(getUtf8ByteSize(JSON.stringify(newProject))) > PROJECT_STORAGE_HARD_LIMIT_BYTES) {
+      throw new Error("Das entpackte Projekt ist zu groß für die verschlüsselte Projektspeicherung.");
+    }
 
     return {
       project: newProject,
@@ -524,11 +416,11 @@ export const importProjectFromZipFile = async (): Promise<{
 
     throw new Error('ZIP-Import fehlgeschlagen');
   } finally {
-    await FileSystem.deleteAsync(CACHE_DIR, { idempotent: true }).catch((cleanupError: unknown) => {
-      logger.warn("[projectStorage] Konnte temporäres ZIP-Verzeichnis nicht bereinigen", {
-        cacheDir: CACHE_DIR,
-        err: cleanupError,
+    const cleanup = [extractionDir, ...(pickedCacheCopy ? [pickedCacheCopy] : [])];
+    for (const uri of cleanup) {
+      await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {
+        logger.warn("[projectStorage] Temporärer ZIP-Import konnte nicht bereinigt werden.");
       });
-    });
+    }
   }
 };

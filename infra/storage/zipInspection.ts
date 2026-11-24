@@ -1,8 +1,11 @@
 import * as FileSystem from 'expo-file-system/legacy';
+import { Inflate } from 'fflate';
 
 import { validateFilePath } from '../../lib/validators';
 
 const EOCD_SIGNATURE = 0x06054b50;
+const LOCAL_FILE_SIGNATURE = 0x04034b50;
+const DESCRIPTOR_SIGNATURE = 0x08074b50;
 const CENTRAL_DIRECTORY_SIGNATURE = 0x02014b50;
 const MAX_EOCD_SEARCH = 65_557; // 64KiB comment + EOCD structure
 const ZIP64_U16_MAX = 0xffff;
@@ -72,7 +75,7 @@ function decodeUtf8(bytes: Uint8Array): string {
 function findEndOfCentralDirectory(bytes: Uint8Array): number {
   const start = Math.max(0, bytes.length - MAX_EOCD_SEARCH);
   for (let offset = bytes.length - 22; offset >= start; offset -= 1) {
-    if (readUint32LE(bytes, offset) === EOCD_SIGNATURE) {
+    if (readUint32LE(bytes, offset) === EOCD_SIGNATURE && offset + 22 + readUint16LE(bytes, offset + 20) === bytes.length) {
       return offset;
     }
   }
@@ -94,25 +97,6 @@ function validateEntryPath(
     return { valid: false, reason: 'Pfad enthält Null-Bytes' };
   }
 
-  if (isDirectory) {
-    const normalized = candidate
-      .replace(/\r/g, '')
-      .trim()
-      .replace(/^\/+/, '')
-      .replace(/\/+$/g, '')
-      .replace(/\/{2,}/g, '/');
-
-    if (!normalized) {
-      return { valid: false, reason: 'Pfad ist leer' };
-    }
-
-    if (/(^|\/)\.(\/|$)|(^|\/)\.\.(\/|$)/.test(`/${normalized}/`)) {
-      return { valid: false, reason: 'Pfad enthält ungültige Segmente' };
-    }
-
-    return { valid: true, normalized };
-  }
-
   const validation = validateFilePath(candidate);
   if (!validation.valid) {
     return { valid: false, reason: validation.errors.join('; ') };
@@ -124,6 +108,7 @@ function validateEntryPath(
 export function inspectZipArchiveBytes(
   bytes: Uint8Array,
   limits: ZipInspectionLimits,
+  verifyPayload = false,
 ): ZipInspectionResult {
   const errors: string[] = [];
   const issues: ZipInspectionIssue[] = [];
@@ -182,12 +167,18 @@ export function inspectZipArchiveBytes(
     };
   }
 
-  if (entryCount > limits.maxEntries) {
-    errors.push(`ZIP enthält zu viele Dateien (max ${limits.maxEntries})`);
+  if (
+    entryCount > limits.maxEntries ||
+    readUint16LE(bytes, eocdOffset + 4) !== 0 ||
+    readUint16LE(bytes, eocdOffset + 6) !== 0 ||
+    readUint16LE(bytes, eocdOffset + 8) !== entryCount
+  ) {
+    const reason = "ZIP hat zu viele Einträge oder liegt auf mehreren Datenträgern.";
+    return { valid: false, entries, issues: [{ path: "(archive)", reason }], errors: [reason], totalCompressedBytes: 0, totalUncompressedBytes: 0 };
   }
 
   const centralDirectoryEnd = centralDirectoryOffset + centralDirectorySize;
-  if (centralDirectoryEnd > bytes.length) {
+  if (centralDirectoryEnd !== eocdOffset) {
     return {
       valid: false,
       entries: [],
@@ -201,10 +192,11 @@ export function inspectZipArchiveBytes(
   let cursor = centralDirectoryOffset;
   let totalCompressedBytes = 0;
   let totalUncompressedBytes = 0;
-  const seenFilePaths = new Set<string>();
+  const seenPaths = new Map<string, boolean>();
+  const dataRanges: { start: number; end: number; compressed: number; uncompressed: number; method: number; dataOffset: number; path: string }[] = [];
 
   for (let index = 0; index < entryCount; index += 1) {
-    if (cursor + 46 > bytes.length) {
+    if (cursor + 46 > centralDirectoryEnd) {
       errors.push('ZIP-Zentralverzeichnis ist beschädigt oder unvollständig');
       break;
     }
@@ -222,7 +214,7 @@ export function inspectZipArchiveBytes(
     const commentLength = readUint16LE(bytes, cursor + 32);
     const headerSize = 46 + fileNameLength + extraLength + commentLength;
 
-    if (cursor + headerSize > bytes.length) {
+    if (cursor + headerSize > centralDirectoryEnd) {
       errors.push('ZIP-Eintrag ist beschädigt oder unvollständig');
       break;
     }
@@ -238,38 +230,104 @@ export function inspectZipArchiveBytes(
     const isDirectory = rawPath.endsWith('/');
 
     const pathValidation = validateEntryPath(rawPath, isDirectory);
-    if (!pathValidation.valid) {
-      issues.push({ path: rawPath || '(leer)', reason: pathValidation.reason ?? 'Ungültiger Pfad' });
-    } else if (!isDirectory) {
-      const normalizedPath = pathValidation.normalized ?? rawPath;
-      if (seenFilePaths.has(normalizedPath)) {
-        issues.push({
-          path: normalizedPath,
-          reason: 'Duplizierter Dateipfad im Archiv',
-        });
-      } else {
-        seenFilePaths.add(normalizedPath);
+    const flags = readUint16LE(bytes, cursor + 8);
+    const method = readUint16LE(bytes, cursor + 10);
+    const crc = readUint32LE(bytes, cursor + 16);
+    const mode = readUint32LE(bytes, cursor + 38) >>> 16;
+    const fileType = mode & 0xf000;
+    const localOffset = readUint32LE(bytes, cursor + 42);
+    let issue = pathValidation.reason;
+    if (
+      (fileType !== 0 && fileType !== (isDirectory ? 0x4000 : 0x8000)) ||
+      (flags & ~0x080e) !== 0 || (method !== 0 && method !== 8) ||
+      (isDirectory && uncompressedBytes !== 0) ||
+      (method === 0 && compressedBytes !== uncompressedBytes) ||
+      readUint16LE(bytes, cursor + 34) !== 0
+    ) issue ??= "ZIP-Eintragtyp, Verschlüsselung oder Kompressionsmethode wird nicht unterstützt.";
+
+    let dataOffset = 0;
+    let end = 0;
+    if (localOffset + 30 <= centralDirectoryOffset && readUint32LE(bytes, localOffset) === LOCAL_FILE_SIGNATURE) {
+      const localNameLength = readUint16LE(bytes, localOffset + 26);
+      const localExtraLength = readUint16LE(bytes, localOffset + 28);
+      const localNameStart = localOffset + 30;
+      dataOffset = localNameStart + localNameLength + localExtraLength;
+      end = dataOffset + compressedBytes;
+      const usesDescriptor = (flags & 8) !== 0;
+      const matchesLocal = (actual: number, expected: number) => actual === expected || (usesDescriptor && actual === 0);
+      if (
+        end > centralDirectoryOffset || localNameLength !== fileNameLength ||
+        readUint16LE(bytes, localOffset + 6) !== flags ||
+        readUint16LE(bytes, localOffset + 8) !== method ||
+        !matchesLocal(readUint32LE(bytes, localOffset + 14), crc) ||
+        !matchesLocal(readUint32LE(bytes, localOffset + 18), compressedBytes) ||
+        !matchesLocal(readUint32LE(bytes, localOffset + 22), uncompressedBytes) ||
+        !fileNameBytes.every((byte, index) => byte === bytes[localNameStart + index])
+      ) {
+        issue ??= "Lokaler ZIP-Header weicht vom Zentralverzeichnis ab.";
       }
-
-      totalCompressedBytes += compressedBytes;
-      totalUncompressedBytes += uncompressedBytes;
-
-      if (uncompressedBytes > limits.maxFileBytes) {
-        issues.push({
-          path: normalizedPath,
-          reason: `Datei zu groß im Archiv (${(uncompressedBytes / (1024 * 1024)).toFixed(2)}MB > ${(limits.maxFileBytes / (1024 * 1024)).toFixed(2)}MB)`,
-        });
+      if (usesDescriptor && !issue) {
+        if (end + 4 <= centralDirectoryOffset && readUint32LE(bytes, end) === DESCRIPTOR_SIGNATURE) end += 4;
+        if (end + 12 > centralDirectoryOffset || readUint32LE(bytes, end) !== crc ||
+            readUint32LE(bytes, end + 4) !== compressedBytes || readUint32LE(bytes, end + 8) !== uncompressedBytes) {
+          issue = "ZIP-Datendeskriptor ist ungültig.";
+        }
+        end += 12;
       }
-
-      entries.push({
-        path: normalizedPath,
-        compressedBytes,
-        uncompressedBytes,
-        isDirectory: false,
-      });
+    } else {
+      issue ??= "Lokaler ZIP-Header fehlt.";
     }
 
+    const path = pathValidation.normalized ?? rawPath;
+    if (pathValidation.valid && seenPaths.has(path)) issue ??= "Duplizierter Dateipfad im Archiv";
+    if (uncompressedBytes > limits.maxFileBytes) issue ??= "Datei zu groß im Archiv";
+    if (issue) issues.push({ path: rawPath || "(leer)", reason: issue });
+    if (!issue) {
+      seenPaths.set(path, isDirectory);
+      dataRanges.push({ start: localOffset, end, dataOffset, method, compressed: compressedBytes, uncompressed: uncompressedBytes, path });
+      if (!isDirectory) entries.push({ path, compressedBytes, uncompressedBytes, isDirectory: false });
+    }
+    totalCompressedBytes += compressedBytes;
+    totalUncompressedBytes += uncompressedBytes;
+
     cursor += headerSize;
+  }
+
+  if (cursor !== centralDirectoryEnd) errors.push("ZIP-Zentralverzeichnis hat eine ungültige Länge.");
+
+  let previousEnd = 0;
+  for (const range of dataRanges.sort((first, second) => first.start - second.start)) {
+    if (range.start < previousEnd) issues.push({ path: range.path, reason: "Überlappende ZIP-Einträge" });
+    previousEnd = range.end;
+    const parts = range.path.split("/");
+    for (let index = 1; index < parts.length; index++) {
+      if (seenPaths.get(parts.slice(0, index).join("/")) === false) {
+        issues.push({ path: range.path, reason: "Datei wird zugleich als Verzeichnis verwendet." });
+        break;
+      }
+    }
+  }
+
+  if (verifyPayload && issues.length === 0 && errors.length === 0 && totalUncompressedBytes <= limits.maxTotalUncompressedBytes) {
+    for (const range of dataRanges) {
+      if (range.method !== 8) continue;
+      let inflated = 0;
+      try {
+        const inflate = new Inflate((chunk) => {
+          inflated += chunk.length;
+          if (inflated > range.uncompressed) throw new Error("ZIP-Eintrag entpackt mehr Daten als angegeben.");
+        });
+        const compressedEnd = range.dataOffset + range.compressed;
+        for (let offset = range.dataOffset; offset < compressedEnd; offset += 4096) {
+          const pushEnd = Math.min(offset + 4096, compressedEnd);
+          inflate.push(bytes.subarray(offset, pushEnd), pushEnd === compressedEnd);
+        }
+        if (inflated !== range.uncompressed || range.compressed === 0) throw new Error("ZIP-Eintrag ist unvollständig.");
+      } catch {
+        issues.push({ path: range.path, reason: "Komprimierte ZIP-Daten passen nicht zum Zentralverzeichnis." });
+        break;
+      }
+    }
   }
 
   if (issues.length > 0) {
@@ -300,5 +358,5 @@ export async function inspectZipArchiveFromUri(
     encoding: FileSystem.EncodingType.Base64,
   });
 
-  return inspectZipArchiveBytes(decodeBase64(base64), limits);
+  return inspectZipArchiveBytes(decodeBase64(base64), limits, true);
 }

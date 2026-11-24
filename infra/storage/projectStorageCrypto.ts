@@ -11,6 +11,15 @@ const ENCRYPTED_PROJECT_BLOB_VERSION = 1 as const;
 const AES_KEY_LENGTH_BYTES = 32;
 const IV_BYTES = 12;
 
+export class ProjectStorageKeyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ProjectStorageKeyError";
+  }
+}
+
+let pendingKeyRead: Promise<Uint8Array> = Promise.resolve(new Uint8Array());
+
 export type EncryptedProjectStoragePayloadV1 = {
   type: typeof ENCRYPTED_PROJECT_BLOB_TYPE;
   version: typeof ENCRYPTED_PROJECT_BLOB_VERSION;
@@ -25,6 +34,18 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 function base64ToBytes(value: string): Uint8Array {
   return new Uint8Array(Buffer.from(value, "base64"));
+}
+
+export function getEncryptedProjectStorageBytes(plaintextBytes: number): number {
+  const envelope = JSON.stringify({
+    type: ENCRYPTED_PROJECT_BLOB_TYPE,
+    version: ENCRYPTED_PROJECT_BLOB_VERSION,
+    algorithm: "AES-GCM",
+    ivBase64: "",
+    ciphertextBase64: "",
+  });
+  const gcmTagBytes = 16;
+  return envelope.length + 4 * Math.ceil(IV_BYTES / 3) + 4 * Math.ceil((plaintextBytes + gcmTagBytes) / 3);
 }
 
 async function requireProjectStorageCryptoProvider() {
@@ -46,31 +67,40 @@ async function requireProjectStorageDecryptCryptoProvider() {
 function decodeStoredProjectKeyOrThrow(stored: string): Uint8Array {
   const bytes = base64ToBytes(stored);
   if (bytes.byteLength !== AES_KEY_LENGTH_BYTES) {
-    throw new Error("Projekt-Schluessel im SecureStore hat ein ungueltiges Format.");
+    throw new ProjectStorageKeyError("Projekt-Schluessel im SecureStore hat ein ungueltiges Format.");
   }
   return bytes;
 }
 
-async function getExistingProjectStorageKeyBytesOrThrow(): Promise<Uint8Array> {
-  const stored = await SecureStore.getItemAsync(PROJECT_STORAGE_ENCRYPTION_KEY);
-  if (typeof stored === "string" && stored.trim()) {
-    return decodeStoredProjectKeyOrThrow(stored);
+async function readProjectStorageKey(): Promise<string | null> {
+  try {
+    return await SecureStore.getItemAsync(PROJECT_STORAGE_ENCRYPTION_KEY) ?? null;
+  } catch {
+    throw new ProjectStorageKeyError("Projekt-Schluessel konnte nicht aus dem SecureStore gelesen werden.");
   }
-  throw new Error("Projekt-Schluessel fehlt im SecureStore.");
 }
 
-async function getOrCreateProjectStorageKeyBytesForEncrypt(): Promise<Uint8Array> {
-  const provider = await requireProjectStorageCryptoProvider();
-  const stored = await SecureStore.getItemAsync(PROJECT_STORAGE_ENCRYPTION_KEY);
-  if (typeof stored === "string" && stored.trim()) {
-    return decodeStoredProjectKeyOrThrow(stored);
-  }
-  if (stored !== null && typeof stored !== "undefined") {
-    throw new Error("Projekt-Schluessel im SecureStore ist ungueltig.");
-  }
-  const freshKey = await provider.getRandomBytes(AES_KEY_LENGTH_BYTES);
-  await SecureStore.setItemAsync(PROJECT_STORAGE_ENCRYPTION_KEY, bytesToBase64(freshKey));
-  return freshKey;
+async function getExistingProjectStorageKeyBytesOrThrow(): Promise<Uint8Array> {
+  const stored = await readProjectStorageKey();
+  if (stored !== null) return decodeStoredProjectKeyOrThrow(stored);
+  throw new ProjectStorageKeyError("Projekt-Schluessel fehlt im SecureStore.");
+}
+
+function getOrCreateProjectStorageKeyBytesForEncrypt(
+  provider: Awaited<ReturnType<typeof requireProjectStorageCryptoProvider>>,
+  requireExistingKey: boolean,
+): Promise<Uint8Array> {
+  const read = async () => {
+    if (requireExistingKey) return getExistingProjectStorageKeyBytesOrThrow();
+    const stored = await readProjectStorageKey();
+    if (stored !== null) return decodeStoredProjectKeyOrThrow(stored);
+    const freshKey = await provider.getRandomBytes(AES_KEY_LENGTH_BYTES);
+    await SecureStore.setItemAsync(PROJECT_STORAGE_ENCRYPTION_KEY, bytesToBase64(freshKey));
+    return freshKey;
+  };
+  const pending = pendingKeyRead.then(read, read);
+  pendingKeyRead = pending;
+  return pending;
 }
 
 export function isEncryptedProjectStoragePayload(value: unknown): value is EncryptedProjectStoragePayloadV1 {
@@ -85,13 +115,16 @@ export function isEncryptedProjectStoragePayload(value: unknown): value is Encry
   );
 }
 
-export async function encryptProjectStoragePayload(plaintext: string): Promise<string> {
+export async function encryptProjectStoragePayload(
+  plaintext: string,
+  options?: { requireExistingKey?: boolean },
+): Promise<string> {
   if (typeof plaintext !== "string" || !plaintext.length) {
     throw new Error("Projektzustand ist leer und kann nicht verschlüsselt werden.");
   }
 
   const provider = await requireProjectStorageCryptoProvider();
-  const key = await getOrCreateProjectStorageKeyBytesForEncrypt();
+  const key = await getOrCreateProjectStorageKeyBytesForEncrypt(provider, options?.requireExistingKey ?? false);
   const iv = await provider.getRandomBytes(IV_BYTES);
   const encoded = new TextEncoder().encode(plaintext);
   const ciphertext = await provider.encryptAesGcmRaw({ rawKey: key, iv, plaintext: encoded });
@@ -128,6 +161,9 @@ export async function decryptProjectStoragePayload(serialized: string): Promise<
   const key = await getExistingProjectStorageKeyBytesOrThrow();
   const iv = base64ToBytes(parsed.ivBase64);
   const ciphertext = base64ToBytes(parsed.ciphertextBase64);
+  if (iv.byteLength !== IV_BYTES || ciphertext.byteLength <= 16) {
+    throw new Error("Verschlüsselter Projektzustand ist beschädigt.");
+  }
   const plaintext = await provider.decryptAesGcmRaw({ rawKey: key, iv, ciphertext });
   return new TextDecoder().decode(plaintext);
 }
@@ -142,6 +178,9 @@ export async function deserializeProjectStoragePayload(serialized: string): Prom
     return { projectString, migratedFromPlaintext: false };
   }
 
+  if (parsed && typeof parsed === "object" && "type" in parsed && parsed.type === ENCRYPTED_PROJECT_BLOB_TYPE) {
+    throw new Error("Verschlüsseltes Projektformat ist beschädigt oder wird nicht unterstützt.");
+  }
   return {
     projectString: serialized,
     migratedFromPlaintext: true,

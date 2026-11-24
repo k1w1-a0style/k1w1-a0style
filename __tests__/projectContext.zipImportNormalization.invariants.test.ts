@@ -1,23 +1,54 @@
-import fs from "fs";
-import path from "path";
+import { act, renderHook, waitFor } from "@testing-library/react-native";
+import { Mutex } from "async-mutex";
+import { useProjectPersistenceController } from "../contexts/projectContext/useProjectPersistenceController";
+import { loadProjectFromStorage, saveProjectToStorage } from "../infra/storage/projectPersistence";
+import { makeProjectData } from "./helpers/projectTestHelpers";
 
-describe("ZIP import normalization invariants", () => {
-  const contextFile = path.join(process.cwd(), "contexts/ProjectContext.tsx");
-  const helperFile = path.join(process.cwd(), "contexts/projectContextHelpers.ts");
-  const contextSource = fs.readFileSync(contextFile, "utf8");
-  const helperSource = fs.readFileSync(helperFile, "utf8");
+jest.mock("../infra/storage/projectPersistence", () => ({
+  loadProjectFromStorage: jest.fn(),
+  saveProjectToStorage: jest.fn(),
+}));
 
-  it("routes ZIP imports through normalizeLoadedProjectData before persisting", () => {
-    expect(contextSource).toContain("const imported = await importNormalizedProjectData(result.project);");
-    expect(contextSource).toContain("setProjectData(normalizedProject);");
-    expect(contextSource).toContain("await saveProjectToStorage(normalizedProject);");
-    expect(helperSource).toContain("const normalizedSlug = hasSemanticSlugInput");
-    expect(helperSource).toContain("files: getMaterializedProjectFiles(canonicalBase),");
+function renderPersistence() {
+  const initial = makeProjectData({ id: "initial" });
+  jest.mocked(loadProjectFromStorage).mockResolvedValue(initial);
+  const setProjectData = jest.fn();
+  const projectDataRef = { current: null };
+  const mutexRef = { current: new Mutex() };
+  const isMountedRef = { current: true };
+  const { result } = renderHook(() => useProjectPersistenceController({
+    setProjectData, projectDataRef, mutexRef, isMountedRef,
+  }));
+  return { result, setProjectData, projectDataRef };
+}
+
+describe("ZIP project replacement", () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it("persists the normalized project before showing it", async () => {
+    const { result, setProjectData, projectDataRef } = renderPersistence();
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    const imported = makeProjectData({ name: "Überraschung", slug: undefined, files: [] });
+    await act(async () => {
+      await result.current.importNormalizedProjectData(imported, projectDataRef.current);
+    });
+    const persisted = jest.mocked(saveProjectToStorage).mock.lastCall?.[0];
+    expect(persisted).toMatchObject({ slug: "uberraschung", files: [expect.objectContaining({ path: "app.json" })] });
+    expect(setProjectData).toHaveBeenLastCalledWith(persisted);
+    expect(jest.mocked(saveProjectToStorage).mock.invocationCallOrder[0])
+      .toBeLessThan(setProjectData.mock.invocationCallOrder[1]);
   });
 
-  it("normalizes missing slugs when loading persisted or imported projects", () => {
-    expect(helperSource).toContain("const hasSemanticSlugInput = /[a-z0-9]/i.test(");
-    expect(helperSource).toContain("const normalizedSlug = hasSemanticSlugInput");
-    expect(helperSource).toContain("export const normalizeProjectSlug");
+  it("keeps edits made after the import began", async () => {
+    const { result, projectDataRef } = renderPersistence();
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    const beforePicking = projectDataRef.current;
+    await act(async () => {
+      await result.current.updateProject((previous) => ({ ...previous, name: "Latest edit" }));
+      await expect(result.current.importNormalizedProjectData(makeProjectData(), beforePicking))
+        .rejects.toThrow(/zwischenzeitlich geändert/i);
+    });
+    expect(projectDataRef.current).toMatchObject({ name: "Latest edit" });
+    expect(saveProjectToStorage).not.toHaveBeenCalled();
   });
 });

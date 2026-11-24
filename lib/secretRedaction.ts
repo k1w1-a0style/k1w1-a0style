@@ -160,6 +160,19 @@ export function redactSecrets(input: string): string {
   return out;
 }
 
+export function containsArchiveCredential(path: string, content: string): boolean {
+  const basename = path.split("/").pop() ?? "";
+  const isEnvironmentSample = /[.](?:example|sample|template)$/i.test(basename);
+  return (
+    /^(?:[.]npmrc|[.]netrc|[.]pypirc|[.]git-credentials|credentials[.]json|id_(?:rsa|dsa|ecdsa|ed25519))$/i.test(basename) ||
+    (!isEnvironmentSample && /^[.]env(?:[.]|$)/i.test(basename)) ||
+    /[.](?:key|pem|p12|pfx|jks|keystore|mobileprovision)$/i.test(basename) ||
+    /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(content) ||
+    /\b(?:eyJ[A-Za-z0-9_-]{5,}[.][A-Za-z0-9_-]{5,}[.][A-Za-z0-9_-]{5,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?:sk-(?:proj-|live-|test-|ant-)?|gsk_|npm_|sb_secret_)[A-Za-z0-9_-]{20,})\b/.test(content) ||
+    /\b(?:api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|password|_authToken)["']?\s*[:=]\s*["'][^\s"'$`{}<>]{8,}["']/i.test(content)
+  );
+}
+
 function isSensitiveObjectKey(key: string): boolean {
   const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, '');
   if (!normalized) return false;

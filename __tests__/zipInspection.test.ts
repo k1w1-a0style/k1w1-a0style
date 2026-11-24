@@ -1,3 +1,4 @@
+import { zipSync, strToU8 } from "fflate";
 import { inspectZipArchiveBytes } from "../infra/storage/zipInspection";
 
 type EntrySpec = {
@@ -18,9 +19,11 @@ function writeUint32LE(bytes: Uint8Array, offset: number, value: number) {
   bytes[offset + 3] = (value >>> 24) & 0xff;
 }
 
-function buildCentralDirectoryZip(entries: EntrySpec[]): Uint8Array {
+function buildZipWithLocalHeaders(entries: EntrySpec[]): Uint8Array {
   const encoder = new TextEncoder();
-  const centralEntries = entries.map((entry, index) => {
+  let dataLength = 0;
+  const localEntries: Uint8Array[] = [];
+  const centralEntries = entries.map((entry) => {
     const nameBytes = encoder.encode(entry.name);
     const out = new Uint8Array(46 + nameBytes.length);
     writeUint32LE(out, 0, 0x02014b50);
@@ -39,7 +42,17 @@ function buildCentralDirectoryZip(entries: EntrySpec[]): Uint8Array {
     writeUint16LE(out, 34, 0);
     writeUint16LE(out, 36, 0);
     writeUint32LE(out, 38, entry.name.endsWith("/") ? 0x10 : 0);
-    writeUint32LE(out, 42, index * 30);
+    writeUint32LE(out, 42, dataLength);
+    const local = new Uint8Array(30 + nameBytes.length + entry.compressedSize);
+    writeUint32LE(local, 0, 0x04034b50);
+    writeUint16LE(local, 4, 20);
+    writeUint16LE(local, 8, 8);
+    writeUint32LE(local, 18, entry.compressedSize);
+    writeUint32LE(local, 22, entry.uncompressedSize);
+    writeUint16LE(local, 26, nameBytes.length);
+    local.set(nameBytes, 30);
+    localEntries.push(local);
+    dataLength += local.length;
     out.set(nameBytes, 46);
     return out;
   });
@@ -52,12 +65,12 @@ function buildCentralDirectoryZip(entries: EntrySpec[]): Uint8Array {
   writeUint16LE(eocd, 8, entries.length);
   writeUint16LE(eocd, 10, entries.length);
   writeUint32LE(eocd, 12, centralSize);
-  writeUint32LE(eocd, 16, 0);
+  writeUint32LE(eocd, 16, dataLength);
   writeUint16LE(eocd, 20, 0);
 
-  const out = new Uint8Array(centralSize + eocd.length);
+  const out = new Uint8Array(dataLength + centralSize + eocd.length);
   let cursor = 0;
-  for (const entry of centralEntries) {
+  for (const entry of [...localEntries, ...centralEntries]) {
     out.set(entry, cursor);
     cursor += entry.length;
   }
@@ -68,7 +81,7 @@ function buildCentralDirectoryZip(entries: EntrySpec[]): Uint8Array {
 describe("zipInspection pre-unzip archive validation", () => {
   it("accepts a small allowed archive from central directory metadata", () => {
     const result = inspectZipArchiveBytes(
-      buildCentralDirectoryZip([{ name: "components/App.tsx", compressedSize: 120, uncompressedSize: 320 }]),
+      buildZipWithLocalHeaders([{ name: "components/App.tsx", compressedSize: 120, uncompressedSize: 320 }]),
       { maxEntries: 10, maxFileBytes: 1024 * 1024, maxTotalUncompressedBytes: 5 * 1024 * 1024 },
     );
 
@@ -81,7 +94,7 @@ describe("zipInspection pre-unzip archive validation", () => {
 
   it("rejects path traversal entries before unzip", () => {
     const result = inspectZipArchiveBytes(
-      buildCentralDirectoryZip([{ name: "../../etc/passwd", compressedSize: 10, uncompressedSize: 10 }]),
+      buildZipWithLocalHeaders([{ name: "../../etc/passwd", compressedSize: 10, uncompressedSize: 10 }]),
       { maxEntries: 10, maxFileBytes: 1024 * 1024, maxTotalUncompressedBytes: 5 * 1024 * 1024 },
     );
 
@@ -94,7 +107,7 @@ describe("zipInspection pre-unzip archive validation", () => {
 
   it("rejects absolute/Windows/UNC/file path entries before unzip", () => {
     const result = inspectZipArchiveBytes(
-      buildCentralDirectoryZip([
+      buildZipWithLocalHeaders([
         { name: "/src/App.tsx", compressedSize: 10, uncompressedSize: 20 },
         { name: "C:/temp/evil.ts", compressedSize: 10, uncompressedSize: 20 },
         { name: "//server/share/evil.ts", compressedSize: 10, uncompressedSize: 20 },
@@ -113,7 +126,7 @@ describe("zipInspection pre-unzip archive validation", () => {
 
   it("rejects duplicate normalized file paths before unzip", () => {
     const result = inspectZipArchiveBytes(
-      buildCentralDirectoryZip([
+      buildZipWithLocalHeaders([
         { name: "components/App.tsx", compressedSize: 120, uncompressedSize: 320 },
         { name: "components/App.tsx", compressedSize: 90, uncompressedSize: 180 },
       ]),
@@ -130,11 +143,21 @@ describe("zipInspection pre-unzip archive validation", () => {
 
   it("rejects archives whose uncompressed payload is too large before unzip", () => {
     const result = inspectZipArchiveBytes(
-      buildCentralDirectoryZip([{ name: "src/big.ts", compressedSize: 5_000, uncompressedSize: 30 * 1024 * 1024 }]),
+      buildZipWithLocalHeaders([{ name: "src/big.ts", compressedSize: 5_000, uncompressedSize: 30 * 1024 * 1024 }]),
       { maxEntries: 10, maxFileBytes: 40 * 1024 * 1024, maxTotalUncompressedBytes: 25 * 1024 * 1024 },
     );
 
     expect(result.valid).toBe(false);
     expect(result.errors).toContain("ZIP entpackt zu viele Daten (30.00MB > 25.00MB)");
   });
+
+  it("validates actual compressed content from a standard ZIP before extraction", () => {
+    const bytes = zipSync({ "src/readme.txt": strToU8("a".repeat(1000)) });
+    const checked = inspectZipArchiveBytes(bytes, {
+      maxEntries: 10, maxFileBytes: 10_000, maxTotalUncompressedBytes: 20_000,
+    }, true);
+    expect(checked.valid).toBe(true);
+    expect(checked.totalUncompressedBytes).toBe(1000);
+  });
+
 });

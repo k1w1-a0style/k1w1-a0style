@@ -53,6 +53,7 @@ describe('projectPersistence ZIP import contract', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    FileSystem.getInfoAsync.mockResolvedValue({ exists: true, size: 1024 });
     zipInspection.inspectZipArchiveFromUri.mockResolvedValue({
       valid: true,
       entries: [{ path: 'components/A.tsx', compressedBytes: 10, uncompressedBytes: 10, isDirectory: false }],
@@ -109,6 +110,7 @@ describe('projectPersistence ZIP import contract', () => {
 
   it('rejects oversized ZIPs before unzip', async () => {
     const tooLargeBytes = 26 * 1024 * 1024;
+    FileSystem.getInfoAsync.mockResolvedValue({ exists: true, size: tooLargeBytes });
     DocumentPicker.getDocumentAsync.mockResolvedValue({
       canceled: false,
       assets: [{ uri: 'file:///cache/large.zip', name: 'large.zip', size: tooLargeBytes }],
@@ -126,4 +128,14 @@ describe('projectPersistence ZIP import contract', () => {
     expect(helpers.readDirectoryRecursive).not.toHaveBeenCalled();
     expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(1);
   });
+
+  it("rejects the decrypted project size when the encrypted envelope would exceed storage", async () => {
+    const files = [{ path: 'components/A.tsx', content: 'x'.repeat(2_900_000) }];
+    helpers.readDirectoryRecursive.mockResolvedValue(files);
+    validators.validateZipImport.mockReturnValue({ valid: true, validFiles: files });
+
+    await expect(importProjectFromZipFile()).rejects.toThrow(/zu groß für die verschlüsselte Projektspeicherung/i);
+    expect(FileSystem.deleteAsync).toHaveBeenCalledWith(expect.stringContaining("/import-"), { idempotent: true });
+  });
+
 });

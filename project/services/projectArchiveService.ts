@@ -11,6 +11,7 @@ import type { ProjectFile } from "../../shared/types/project";
 
 export type ZipExportResult = {
   fileCount: number;
+  skippedFileCount: number;
   uri?: string;
 };
 
@@ -71,14 +72,16 @@ export async function exportProjectZip(project: ProjectData): Promise<ZipExportR
   const res = await exportProjectAsZipFile(project);
   const maybePath = (res as { uri?: string; path?: string }).uri ?? (res as { path?: string }).path;
   return {
-    fileCount: Number(res?.fileCount ?? 0),
+    fileCount: res.fileCount,
+    skippedFileCount: res.skippedFileCount,
     uri: maybePath ?? undefined,
   };
 }
 
 export async function exportTextFilesZip(project: ProjectData): Promise<ZipExportResult> {
   const clone = cloneProjectWithOnlyTextFiles(project);
-  return exportProjectZip(clone);
+  const result = await exportProjectZip(clone);
+  return { ...result, skippedFileCount: result.skippedFileCount + project.files.length - clone.files.length };
 }
 
 export async function importProjectZip(): Promise<ZipImportResult> {

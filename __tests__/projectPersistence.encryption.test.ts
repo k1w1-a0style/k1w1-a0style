@@ -6,6 +6,11 @@ import { PROJECT_STORAGE_CHUNK_KEY_PREFIX, PROJECT_STORAGE_KEY } from "../infra/
 import { makeProjectData, makeProjectFile } from "./helpers/projectTestHelpers";
 import { resetMockAsyncStorage, seedMockAsyncStorage } from "./helpers/asyncStorageMockHelpers";
 
+jest.mock("uuid", () => {
+  let generation = 0;
+  return { v4: () => "00000000-0000-4000-8000-" + String(++generation).padStart(12, "0") };
+});
+
 jest.mock("../lib/chatPrivacySettings", () => ({
   loadChatHistorySettings: jest.fn(async () => ({ persist: true, retention: 10_000 })),
 }));
@@ -93,7 +98,8 @@ describe("project persistence encryption", () => {
     });
 
     await saveProjectToStorage(project);
-    await AsyncStorage.removeItem(`${PROJECT_STORAGE_CHUNK_KEY_PREFIX}1`);
+    const manifest = JSON.parse((await AsyncStorage.getItem(PROJECT_STORAGE_KEY))!);
+    await AsyncStorage.removeItem(`${manifest.chunkKeyPrefix}1`);
     jest.clearAllMocks();
 
     await expect(loadProjectFromStorage()).rejects.toThrow(/beschaedigt|unlesbar|unvollstaendig/i);
@@ -101,15 +107,14 @@ describe("project persistence encryption", () => {
     expect(AsyncStorage.multiSet).not.toHaveBeenCalled();
   });
 
-  it("round-trips chunked plaintext fallback payloads with non-BMP unicode safely", async () => {
+  it("round-trips encrypted payloads with non-BMP unicode safely", async () => {
     const emojiPayload = "🧪".repeat(275_000);
     const project = makeProjectData({
-      name: "Plaintext Emoji Chunked",
+      name: "Encrypted Emoji Chunked",
       files: [makeProjectFile("src/emoji.txt", emojiPayload)],
       chatHistory: [],
     });
 
-    (SecureStore.getItemAsync as jest.Mock).mockRejectedValueOnce(new Error("securestore read failed"));
     await saveProjectToStorage(project);
 
     const rootPayload = await AsyncStorage.getItem(PROJECT_STORAGE_KEY);
@@ -184,7 +189,7 @@ describe("project persistence encryption", () => {
     await expect(loadProjectFromStorage()).rejects.toThrow(/unverschluesselter Projektstand ist beschaedigt/i);
   });
 
-  it("falls back to plaintext when secure store key read rejects during encrypt", async () => {
+  it("preserves the previous project when secure store key read rejects during encrypt", async () => {
     const project = makeProjectData({
       name: "Encrypt Read Failure",
       files: [makeProjectFile("src/fail-closed.ts", "export const failClosed = true;")],
@@ -193,7 +198,42 @@ describe("project persistence encryption", () => {
 
     (SecureStore.getItemAsync as jest.Mock).mockRejectedValueOnce(new Error("securestore read failed"));
 
-    await expect(saveProjectToStorage(project)).resolves.toBeUndefined();
+    await expect(saveProjectToStorage(project)).rejects.toThrow(/verschlüss|gespeichert/i);
     expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+    expect(await AsyncStorage.getItem(PROJECT_STORAGE_KEY)).toBe(null);
   });
+
+  it("retains all previous chunks when switching the active manifest fails", async () => {
+    const old = makeProjectData({ files: [makeProjectFile("old.txt", "a".repeat(800_000))] });
+    await saveProjectToStorage(old);
+    (AsyncStorage.setItem as jest.Mock).mockRejectedValueOnce(new Error("interrupted before manifest commit"));
+
+    const next = { ...old, files: [makeProjectFile("new.txt", "b".repeat(900_000))] };
+    await expect(saveProjectToStorage(next)).rejects.toThrow(/gespeichert/i);
+    expect((await loadProjectFromStorage())?.files).toEqual(old.files);
+  });
+
+  it("propagates a storage read failure instead of reporting an absent project", async () => {
+    (AsyncStorage.getItem as jest.Mock).mockRejectedValueOnce(new Error("database unavailable"));
+    await expect(loadProjectFromStorage()).rejects.toThrow(/gelesen|unlesbar/i);
+  });
+
+  it("serializes overlapping saves, with the latest requested snapshot active", async () => {
+    const first = makeProjectData({ name: "first" });
+    const next = { ...first, name: "next" };
+    await Promise.all([saveProjectToStorage(first), saveProjectToStorage(next)]);
+    expect((await loadProjectFromStorage())?.name).toBe("next");
+    expect(SecureStore.setItemAsync).toHaveBeenCalledTimes(1);
+  });
+
+
+  it("rejects previously captured revisions and projects while preserving the current save", async () => {
+    const current = makeProjectData({ id: "active", name: "Current", lastModified: "2026-11-01T12:00:00.000Z" });
+    await saveProjectToStorage(current);
+    await expect(saveProjectToStorage({ ...current, lastModified: "2026-11-01T11:00:00.000Z" }))
+      .rejects.toThrow(/neuerer Stand/i);
+    await expect(saveProjectToStorage({ ...current, id: "old" })).rejects.toThrow(/nicht mehr aktiv/i);
+    expect((await loadProjectFromStorage())?.id).toBe("active");
+  });
+
 });

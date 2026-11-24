@@ -69,7 +69,6 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({
   const [projectData, setProjectData] = useState<ProjectData | null>(null);
   const isMountedRef = useRef(true);
   const projectDataRef = useRef<ProjectData | null>(null);
-  projectDataRef.current = projectData;
   const mutexRef = useRef(new Mutex());
 
   const {
@@ -145,7 +144,7 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({
       const result = await exportProjectZip(projectData);
       Alert.alert(
         "Export erfolgreich",
-        `${result.fileCount} Dateien als ZIP gespeichert.`,
+        `${result.fileCount} Dateien als ZIP geteilt. ${result.skippedFileCount} übersprungen.`,
       );
     } catch (error: unknown) {
       logger.error("[ProjectContext] ZIP-Export fehlgeschlagen", { error });
@@ -172,7 +171,7 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({
       const result = await exportTextFilesZip(projectData);
       Alert.alert(
         "Export erfolgreich",
-        `${result.fileCount} Textdateien als ZIP gespeichert.`,
+        `${result.fileCount} Textdateien als ZIP geteilt. ${result.skippedFileCount} übersprungen.`,
       );
     } catch (error: unknown) {
       logger.error("[ProjectContext] Text-ZIP-Export fehlgeschlagen", { error });
@@ -195,12 +194,10 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({
         {
           text: "Auswählen",
           onPress: async () => {
+            const expectedProject = projectDataRef.current;
             try {
               const result = await importProjectZip();
-              // Invariant contract markers retained for source-based tests:
-              // setProjectData(normalizedProject);
-              // await saveProjectToStorage(normalizedProject);
-              const imported = await importNormalizedProjectData(result.project);
+              const imported = await importNormalizedProjectData(result.project, expectedProject);
               Alert.alert(
                 "Import erfolgreich",
                 `Projekt "${imported.name}" importiert (${result.fileCount} Dateien).`,

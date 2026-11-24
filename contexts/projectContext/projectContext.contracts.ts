@@ -14,9 +14,9 @@ import type { CurrentBuildState } from "../projectContextStateHelpers";
 
 export type ProjectDataUpdater = (prev: ProjectData) => ProjectData;
 
-export type UpdateProjectFn = (updater: ProjectDataUpdater) => Promise<void>;
+export type UpdateProjectFn = (updater: ProjectDataUpdater, options?: { durable?: boolean }) => Promise<void>;
 
-export type ReplaceProjectDataFn = (nextProject: ProjectData) => Promise<void>;
+export type ReplaceProjectDataFn = (nextProject: ProjectData, expectedProject?: ProjectData | null) => Promise<void>;
 
 export type ProjectLockRunner = (task: () => Promise<void>) => Promise<void>;
 

@@ -42,11 +42,7 @@ describe("projectPersistence ZIP export cleanup", () => {
     ).rejects.toThrow(/share failed/i);
 
     expect(FileSystem.deleteAsync).toHaveBeenCalledWith(
-      "file:///cache/zip_temp/projekt-export/",
-      expect.objectContaining({ idempotent: true }),
-    );
-    expect(FileSystem.deleteAsync).toHaveBeenCalledWith(
-      "file:///cache/Demo.zip",
+      "file:///cache/zip_temp/export-test-uuid/",
       expect.objectContaining({ idempotent: true }),
     );
   });
@@ -57,11 +53,12 @@ describe("projectPersistence ZIP export cleanup", () => {
 
     Sharing.shareAsync.mockResolvedValueOnce(undefined);
 
-    await exportProjectAsZipFile({
+    const result = await exportProjectAsZipFile({
       name: "Demo",
       files: [
         { path: ".npmrc", content: "//registry.npmjs.org/:_authToken=npm_secret_token" },
         { path: "App.tsx", content: "export default function App(){}" },
+        { path: "src/auth/token.ts", content: "export const token = process.env.ACCESS_TOKEN;" },
       ],
       chatHistory: [],
     } as any);
@@ -69,6 +66,9 @@ describe("projectPersistence ZIP export cleanup", () => {
     const writeCalls = FileSystem.writeAsStringAsync.mock.calls.map((call: [string]) => call[0]);
     expect(writeCalls.some((path: string) => path.endsWith("/.npmrc"))).toBe(false);
     expect(writeCalls.some((path: string) => path.endsWith("/App.tsx"))).toBe(true);
+    expect(writeCalls.some((path: string) => path.endsWith("/src/auth/token.ts"))).toBe(true);
+    expect(result.fileCount).toBe(writeCalls.length);
+    expect(result.skippedFileCount).toBe(1);
   });
 
   it("does not exclude regular files only because content contains auth-like text", async () => {
