@@ -33,7 +33,7 @@ describe("ZIP project replacement", () => {
       await result.current.importNormalizedProjectData(imported, projectDataRef.current);
     });
     const persisted = jest.mocked(saveProjectToStorage).mock.lastCall?.[0];
-    expect(persisted).toMatchObject({ slug: "uberraschung", files: [expect.objectContaining({ path: "app.json" })] });
+    expect(persisted).toMatchObject({ slug: "uberraschung", files: [] });
     expect(setProjectData).toHaveBeenLastCalledWith(persisted);
     expect(jest.mocked(saveProjectToStorage).mock.invocationCallOrder[0])
       .toBeLessThan(setProjectData.mock.invocationCallOrder[1]);

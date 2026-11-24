@@ -1,6 +1,5 @@
 import type { CoreTemplateId, PreferredPreviewMode, ProjectData, ProjectFile, TemplateId } from "../shared/types/project";
 import { normalizePath } from "../lib/validators";
-import { getMaterializedProjectFiles } from "../lib/getMaterializedProjectFiles";
 
 const DEFAULT_PROJECT_NAME = "Neues Projekt";
 const DEFAULT_PROJECT_SLUG = "neues-projekt";
@@ -36,7 +35,7 @@ export const normalizeLoadedProjectData = (project: ProjectData): ProjectData =>
   const normalizedSlug = hasSemanticSlugInput
     ? normalizeProjectSlug(slugInput)
     : normalizeProjectSlug(project.name);
-  const canonicalBase: ProjectData = {
+  return {
     ...project,
     slug: normalizedSlug,
     files: project.files ?? [],
@@ -44,10 +43,6 @@ export const normalizeLoadedProjectData = (project: ProjectData): ProjectData =>
     preferredPreviewMode: project.preferredPreviewMode ?? DEFAULT_PREVIEW_MODE,
   };
 
-  return {
-    ...canonicalBase,
-    files: getMaterializedProjectFiles(canonicalBase),
-  };
 };
 
 export const buildProjectForCreation = (

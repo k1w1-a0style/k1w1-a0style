@@ -93,11 +93,11 @@ function validateEntryPath(
   if (candidate.includes('\\')) {
     return { valid: false, reason: 'Pfad darf keine Backslashes enthalten' };
   }
-  if (candidate.includes('\0')) {
-    return { valid: false, reason: 'Pfad enthält Null-Bytes' };
+  if (/[%?#]/.test(candidate) || [...candidate].some((char) => char.charCodeAt(0) < 32)) {
+    return { valid: false, reason: 'Pfad enthält unzulässige Zeichen' };
   }
 
-  const validation = validateFilePath(candidate);
+  const validation = validateFilePath(candidate, { directory: isDirectory });
   if (!validation.valid) {
     return { valid: false, reason: validation.errors.join('; ') };
   }

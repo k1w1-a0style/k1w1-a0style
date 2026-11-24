@@ -152,7 +152,7 @@ describe("zipInspection pre-unzip archive validation", () => {
   });
 
   it("validates actual compressed content from a standard ZIP before extraction", () => {
-    const bytes = zipSync({ "src/readme.txt": strToU8("a".repeat(1000)) });
+    const bytes = zipSync({ src: { "readme.txt": strToU8("a".repeat(1000)) } });
     const checked = inspectZipArchiveBytes(bytes, {
       maxEntries: 10, maxFileBytes: 10_000, maxTotalUncompressedBytes: 20_000,
     }, true);

@@ -19,11 +19,7 @@ describe("projectContextHelpers", () => {
         preferredPreviewMode: undefined as unknown as never,
       });
 
-      expect(normalized.files).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ path: "app.json" }),
-        ]),
-      );
+      expect(normalized.files).toEqual([]);
       expect(normalized.chatHistory).toEqual([]);
       expect(normalized.preferredPreviewMode).toBe("supabase");
     });
@@ -47,12 +43,9 @@ describe("projectContextHelpers", () => {
         preferredPreviewMode: "local",
       });
 
-      expect(normalized.files).toEqual(
-        expect.arrayContaining([
-          { path: "App.tsx", content: "export default function App(){return null}" },
-          expect.objectContaining({ path: "app.json" }),
-        ]),
-      );
+      expect(normalized.files).toEqual([
+        { path: "App.tsx", content: "export default function App(){return null}" },
+      ]);
       expect(normalized.chatHistory).toHaveLength(1);
       expect(normalized.preferredPreviewMode).toBe("local");
     });

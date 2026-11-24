@@ -102,7 +102,7 @@ export const FileContentSchema = z.string(); // content can be empty (tests expe
 export const GitHubRepoSchema = z.string().min(1);
 export const ChatInputSchema = z.string().min(1);
 
-export const validateFilePath = (path: string): { valid: boolean; errors: string[]; normalized?: string } => {
+export const validateFilePath = (path: string, options?: { directory?: boolean }): { valid: boolean; errors: string[]; normalized?: string } => {
   const errors: string[] = [];
   if (!path || typeof path !== 'string' || path.trim().length === 0) {
     return { valid: false, errors: ['Pfad ist leer'] };
@@ -145,7 +145,7 @@ export const validateFilePath = (path: string): { valid: boolean; errors: string
     errors.push('Sensitive Datei ist nicht erlaubt');
   }
 
-  if (normalized && !hasAllowedExtension(normalized)) {
+  if (normalized && !options?.directory && !hasAllowedExtension(normalized)) {
     errors.push('Ungültige Dateiendung');
   }
 
