@@ -12,17 +12,12 @@ describe("release:ready contracts", () => {
   it("aggregates required release gates and ampel output contract", () => {
     const script = read("scripts/release_ready.sh");
 
-    expect(script).toContain('run_check "Node/npm version" required');
-    expect(script).toContain('run_check "npm lockfile consistency" required');
-    expect(script).toContain('run_check "TypeScript App" required');
-    expect(script).toContain('run_check "TypeScript Edge Functions" required');
-    expect(script).toContain('run_check "Lint" required');
-    expect(script).toContain('run_check "Tests" required');
-    expect(script).toContain('run_check "verify:release" required');
-    expect(script).toContain('run_check "Preview Production ENV Defaults" required');
-    expect(script).toContain('run_check "Android Backup Status" required');
-    expect(script).toContain('run_check "GitHub Actions permission sanity checks" required');
-    expect(script).toContain('run_check "Supabase function config sanity checks" required');
+    expect(script).toContain('run_check "Node/npm version"');
+    expect(script).toContain('run_check "npm lockfile consistency"');
+    expect(script).toContain('run_check "Lint"');
+    expect(script).toContain('run_check "Tests" "npm run test:silent" npm run -s test:silent');
+    expect(script).not.toContain("--runInBand");
+    expect(script).toContain('run_check "verify:release"');
     expect(script).toContain('Optionale Live-Checks');
     expect(script).toContain('Check | Status | Hinweis');
     expect(script).toContain('🔴 ROT');
@@ -37,7 +32,10 @@ describe("release:ready contracts", () => {
     expect(script).toContain('if [[ $exit_code -ne 0 ]]; then');
     expect(script).toContain('status="FAIL"');
     expect(script).toContain('REQUIRED_FAIL=1');
-    expect(script).toContain('run_check "Optionale Live-Checks" optional');
+    const gate = read("scripts/check_release_readiness.sh");
+    expect(gate).toContain("bash scripts/check_edge_live_contracts.sh");
+    expect(gate).toContain("set -euo pipefail");
+    expect(script).not.toContain("bash scripts/check_edge_live_contracts.sh");
     expect(script).toContain('CHECK_STATUS+=("SKIP")');
     expect(script).toContain('EDGE_BASE_URL und/oder EDGE_OPERATOR_JWT');
     expect(script).toContain('🔴 ROT: Mindestens ein Pflichtcheck ist fehlgeschlagen.');

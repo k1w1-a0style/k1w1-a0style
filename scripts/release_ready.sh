@@ -18,14 +18,13 @@ trim() {
 
 run_check() {
   local name="$1"
-  local mode="$2"
-  local hint="${3:-}"
-  shift 3
+  local hint="${2:-}"
+  shift 2
   local cmd=("$@")
 
   echo "[release:ready] $name"
   local output
-  output="$(${cmd[@]} 2>&1)"
+  output="$("${cmd[@]}" 2>&1)"
   local exit_code=$?
 
   local status="PASS"
@@ -44,8 +43,6 @@ run_check() {
   if [[ "$status" == "FAIL" ]]; then
     echo "[release:ready] FAIL: $name"
     echo "$(echo "$output" | tail -n20)"
-  elif [[ "$status" == "SKIP" ]]; then
-    echo "[release:ready] SKIP: $name (${note})"
   else
     echo "[release:ready] PASS: $name"
   fi
@@ -101,33 +98,13 @@ lockfile_check() {
   npm ci --dry-run --ignore-scripts >/dev/null
 }
 
-preview_prod_env_defaults_check() {
-  npm run -s test:silent -- --runInBand __tests__/patch514.buildPreviewEnvSharedHelpers.invariants.test.ts
-}
+run_check "Node/npm version" "package.json engines" version_check
+run_check "npm lockfile consistency" "npm ci --dry-run" lockfile_check
+run_check "Lint" "npm run lint:ci" npm run -s lint:ci
+run_check "Tests" "npm run test:silent" npm run -s test:silent
+run_check "verify:release" "TypeScript, Workflows, Supabase und konfigurierte Live-Checks" npm run -s verify:release
 
-android_backup_status_check() {
-  npm run -s test:silent -- --runInBand __tests__/androidManifest.backup.invariants.test.ts
-}
-
-live_edge_check() {
-  bash scripts/check_edge_live_contracts.sh
-}
-
-run_check "Node/npm version" required "package.json engines" version_check
-run_check "npm lockfile consistency" required "npm ci --dry-run" lockfile_check
-run_check "TypeScript App" required "npm run typecheck" npm run -s typecheck
-run_check "TypeScript Edge Functions" required "npm run typecheck:edge" npm run -s typecheck:edge
-run_check "Lint" required "npm run lint:ci" npm run -s lint:ci
-run_check "Tests" required "npm run test:silent" npm run -s test:silent
-run_check "verify:release" required "existing release guard script" npm run -s verify:release
-run_check "Preview Production ENV Defaults" required "preview env invariant" preview_prod_env_defaults_check
-run_check "Android Backup Status" required "manifest backup invariant" android_backup_status_check
-run_check "GitHub Actions permission sanity checks" required "managed workflows guard" bash scripts/check_managed_workflows.sh
-run_check "Supabase function config sanity checks" required "workflow/edge contract guard" bash scripts/check_workflow_edge_contracts.sh
-
-if [[ -n "${EDGE_BASE_URL:-}" && -n "${EDGE_OPERATOR_JWT:-}" ]]; then
-  run_check "Optionale Live-Checks" optional "live contracts with env" live_edge_check
-else
+if [[ -z "${EDGE_BASE_URL:-}" || -z "${EDGE_OPERATOR_JWT:-}" ]]; then
   CHECK_NAMES+=("Optionale Live-Checks")
   CHECK_STATUS+=("SKIP")
   CHECK_NOTE+=("ENV fehlt: EDGE_BASE_URL und/oder EDGE_OPERATOR_JWT (Werte werden nicht geloggt)")

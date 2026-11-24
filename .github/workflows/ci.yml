@@ -2,14 +2,17 @@ name: CI
 
 on:
   push:
-    branches: ["main", "master"]
+    branches: ["main", "master", "codex", "codex-*"]
   pull_request:
-    branches: ["main", "master"]
+    branches: ["main", "master", "codex"]
   workflow_dispatch:
     inputs:
       ref:
         description: "Branch/Tag/SHA to validate"
         required: true
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref }}
@@ -21,4 +24,72 @@ jobs:
     secrets:
       EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID }}
     with:
-      ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref }}
+      ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.sha }}
+
+  android-smoke:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex' && contains(github.event.head_commit.message, '[android-smoke]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      EXPO_NO_TELEMETRY: "1"
+      EXPO_OFFLINE: "1"
+      # The bundled smoke build uses an isolated project identity and no linked credentials.
+      EAS_PROJECT_ID: "00000000-0000-4000-8000-000000000001"
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v4
+        with:
+          node-version: "20"
+          cache: npm
+      - name: Build and sign standalone test APK
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          npm ci --no-audit --no-fund
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
+          bash android/gradlew -p android --no-daemon :app:assembleRelease -Pk1w1SmokeBuild=true -PreactNativeArchitectures=x86_64,arm64-v8a
+          unsigned=android/app/build/outputs/apk/release/app-release-unsigned.apk
+          tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n1)"
+          mkdir -p smoke-artifacts
+          keytool -genkeypair -keystore "$RUNNER_TEMP/smoke.jks" -storepass android -keypass android -alias smoke -keyalg RSA -validity 30 -dname "CN=K1W1 CI Smoke"
+          "$tools/apksigner" sign --ks "$RUNNER_TEMP/smoke.jks" --ks-pass pass:android --out smoke-artifacts/K1W1_A0STYLE_Test.apk "$unsigned"
+          "$tools/apksigner" verify smoke-artifacts/K1W1_A0STYLE_Test.apk
+          git rev-parse HEAD > smoke-artifacts/commit.txt
+      - name: Android 15 launch and restart smoke
+        run: |
+          set -euo pipefail
+          image='system-images;android-35;google_apis;x86_64'
+          sdkmanager "$image"
+          echo no | avdmanager create avd --force --name foundation35 --package "$image"
+          sudo chmod a+rw /dev/kvm
+          emulator -avd foundation35 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect > smoke-artifacts/emulator.log 2>&1 &
+          trap 'adb logcat -d > smoke-artifacts/logcat.txt || true; adb emu kill || true' EXIT
+          timeout 180 adb wait-for-device
+          for attempt in $(seq 1 90); do
+            if [[ "$(adb shell getprop sys.boot_completed | tr -d '[:space:]')" == 1 ]]; then break; fi
+            sleep 2
+          done
+          [[ "$(adb shell getprop sys.boot_completed | tr -d '[:space:]')" == 1 ]]
+          adb shell input keyevent 82
+          adb install smoke-artifacts/K1W1_A0STYLE_Test.apk
+          package=com.k1w1.a0style.phase1test
+          for launch in first restart; do
+            adb shell am start -W -n "$package/com.k1w1.a0style.MainActivity"
+            sleep 8
+            adb shell pidof "$package"
+            adb shell uiautomator dump /sdcard/k1w1-smoke.xml
+            adb pull /sdcard/k1w1-smoke.xml "smoke-artifacts/${launch}.xml"
+            grep -qF 'package="'"${package}"'"' "smoke-artifacts/${launch}.xml"
+            adb shell am force-stop "$package"
+          done
+      - name: Upload Android test APK and smoke evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4
+        with:
+          name: k1w1-android-smoke-${{ github.sha }}
+          path: smoke-artifacts/
+          if-no-files-found: error
+          retention-days: 7
