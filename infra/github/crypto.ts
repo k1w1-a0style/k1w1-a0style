@@ -15,27 +15,14 @@ type SealedBoxRuntime = {
   };
 };
 
-let sodiumPromise: Promise<SodiumRuntime> | null = null;
-
 const isReactNativeRuntime = (): boolean =>
   typeof navigator !== "undefined" && navigator.product === "ReactNative";
 
-const loadSodium = async (): Promise<SodiumRuntime> => {
-  if (!sodiumPromise) {
-    sodiumPromise = (async () => {
-      const modulePath: string = "libsodium-wrappers-sumo";
-      try {
-        const mod = (await import(modulePath)) as SodiumModule;
-        return mod.default ?? mod;
-      } catch {
-        // Jest/node-cjs fallback without experimental VM modules.
-        const mod = require(modulePath) as SodiumModule;
-        return mod.default ?? mod;
-      }
-    })();
-  }
-  return sodiumPromise;
-};
+function loadSodium(): SodiumRuntime {
+  // Use the CommonJS export, which loads the compiled sodium package as a dependency.
+  const mod = require("libsodium-wrappers-sumo") as SodiumModule;
+  return mod.default ?? mod;
+}
 
 const resolveReactNativeSeal = (): ((message: Uint8Array, publicKey: Uint8Array) => Uint8Array) => {
   const mod = sealedBoxModule as unknown as SealedBoxRuntime;
@@ -75,7 +62,7 @@ export const encryptSecret = async (publicKey: string, value: string): Promise<s
     return Buffer.from(encryptedBytes).toString("base64");
   }
 
-  const sodium = await loadSodium();
+  const sodium = loadSodium();
   await sodium.ready;
   if (!sodium.crypto_box_seal) {
     throw new Error("libsodium crypto_box_seal ist nicht verfügbar.");

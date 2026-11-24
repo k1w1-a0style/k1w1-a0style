@@ -57,7 +57,7 @@ describe("projectContextHelpers", () => {
       expect(normalized.preferredPreviewMode).toBe("local");
     });
 
-    it("materializes loaded files into canonical ops state immediately", () => {
+    it("preserves user-defined Expo identity when loading an existing project", () => {
       const normalized = normalizeLoadedProjectData({
         id: "p1",
         name: "Canonical Demo",
@@ -78,11 +78,11 @@ describe("projectContextHelpers", () => {
 
       const appJsonFile = normalized.files.find((file) => file.path === "app.json");
       const appJson = JSON.parse(String(appJsonFile?.content ?? "{}"));
-      expect(appJson.expo?.name).toBe("Canonical Demo");
-      expect(appJson.expo?.slug).toBe("canonical-demo");
+      expect(appJson.expo?.name).toBe("Legacy");
+      expect(appJson.expo?.slug).toBe("legacy");
     });
 
-    it("keeps slug parity for legacy umlaut/accent inputs across state and materialized app/package config", () => {
+    it("normalizes the UI slug for legacy umlaut/accent inputs while preserving source configuration", () => {
       const normalized = normalizeLoadedProjectData({
         id: "p-legacy",
         name: "Äccent Müse App",
@@ -114,11 +114,11 @@ describe("projectContextHelpers", () => {
       const packageJson = JSON.parse(String(packageJsonFile?.content ?? "{}"));
 
       expect(normalized.slug).toBe("uber-unsauber");
-      expect(appJson.expo?.slug).toBe(normalized.slug);
-      expect(packageJson.name).toBe(normalized.slug);
+      expect(appJson.expo?.slug).toBe("legacy slug");
+      expect(packageJson.name).toBe("legacy-package-name");
     });
 
-    it("falls back from missing/invalid legacy slug to canonical slug without hydration drift", () => {
+    it("falls back to a canonical UI slug when stored project metadata is invalid", () => {
       const normalized = normalizeLoadedProjectData({
         id: "p-missing-slug",
         name: "  Café Déjà Vu App  ",
@@ -141,7 +141,7 @@ describe("projectContextHelpers", () => {
       const appJson = JSON.parse(String(appJsonFile?.content ?? "{}"));
 
       expect(normalized.slug).toBe("cafe-deja-vu-app");
-      expect(appJson.expo?.slug).toBe("cafe-deja-vu-app");
+      expect(appJson.expo?.slug).toBe("broken slug ###");
     });
   });
 

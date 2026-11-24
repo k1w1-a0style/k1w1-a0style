@@ -7,6 +7,7 @@ export type MaterializeOptions = {
   name?: string;
   slug?: string;
   packageName?: string;
+  updateMetadata?: "name" | "package" | "all";
 };
 
 type ProjectFileLike = {
@@ -23,8 +24,8 @@ function readProjectFileContent(file: ProjectFileLike): string {
 }
 
 /**
- * Make project metadata (name/slug/android.package) reflect inside config files.
- * This is CRITICAL for new projects: otherwise UI state != repo files.
+ * Resolve a stable file view. Static metadata edits are opt-in and dynamic Expo
+ * configuration stays under the user’s control.
  */
 export function materializeProjectFiles(
   files: ProjectFile[],
@@ -46,29 +47,32 @@ export function materializeProjectFiles(
     map.set(p, pf);
   }
 
-  // --- package.json ---
-  if (map.has("package.json")) {
-    const raw = map.get("package.json")!.content;
-    const next = updatePackageJson(raw, slug);
-    map.set("package.json", { path: "package.json", content: next });
+  const rename = opts.updateMetadata === "name" || opts.updateMetadata === "all";
+  const changePackage = opts.updateMetadata === "package" || opts.updateMetadata === "all";
+  const packageJson = map.get("package.json");
+  if (packageJson && rename) {
+    packageJson.content = updateJsonObject(packageJson.content, (pkg) => {
+      pkg.name = slug;
+    });
   }
 
-  // --- app.json ---
-  if (map.has("app.json")) {
-    const raw = map.get("app.json")!.content;
-    const next = updateAppJson(raw, name, slug, packageName);
-    map.set("app.json", { path: "app.json", content: next });
+  const appJson = map.get("app.json");
+  const hasDynamicConfig = map.has("app.config.js") || map.has("app.config.ts");
+  if (appJson && !hasDynamicConfig && (rename || changePackage)) {
+    appJson.content = updateJsonObject(appJson.content, (config) => {
+      // Expo also supports a flat static config. Keep the user's existing layout.
+      const expo = isJsonObject(config.expo) ? config.expo : config;
+      if (rename) {
+        if (name) expo.name = name;
+        expo.slug = slug;
+      }
+      if (changePackage && packageName) {
+        expo.android = { ...(isJsonObject(expo.android) ? expo.android : {}), package: packageName };
+      }
+    });
   }
 
-  // --- app.config.js ---
-  if (map.has("app.config.js")) {
-    const raw = map.get("app.config.js")!.content;
-    const next = updateAppConfigJs(raw, name, slug, packageName);
-    map.set("app.config.js", { path: "app.config.js", content: next });
-  }
-
-  // If no app.json/app.config.js exists, create minimal app.json (Android only)
-  if (!map.has("app.json") && !map.has("app.config.js")) {
+  if (!appJson && !hasDynamicConfig) {
     const minimal = {
       expo: {
         name: name || "My App",
@@ -141,85 +145,18 @@ export function sanitizeAndroidPackage(input: string): string {
   return fixed;
 }
 
-function updatePackageJson(raw: string, slug: string): string {
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function updateJsonObject(raw: string, update: (config: Record<string, unknown>) => void): string {
   try {
-    const pkg = JSON.parse(raw);
-    if (pkg && typeof pkg === "object") {
-      pkg.name = slug;
-      return JSON.stringify(pkg, null, 2);
-    }
+    const config: unknown = JSON.parse(raw);
+    if (!isJsonObject(config)) return raw;
+    const before = JSON.stringify(config);
+    update(config);
+    return JSON.stringify(config) === before ? raw : JSON.stringify(config, null, 2);
   } catch {
-    // fallthrough
+    return raw; // Leave syntax diagnostics and fixes to the editor.
   }
-  // best-effort regex
-  if (!raw) return raw;
-  return raw.replace(/"name"\s*:\s*"[^"]*"/, `"name": "${slug}"`);
-}
-
-function updateAppJson(raw: string, name: string, slug: string, packageName: string): string {
-  try {
-    const obj = JSON.parse(raw);
-    const expo = obj?.expo && typeof obj.expo === "object" ? obj.expo : {};
-    if (name) expo.name = name;
-    expo.slug = slug;
-    expo.platforms = ["android"];
-    expo.newArchEnabled = true;
-
-    expo.android = expo.android && typeof expo.android === "object" ? expo.android : {};
-    if (packageName) expo.android.package = packageName;
-
-    obj.expo = expo;
-    return JSON.stringify(obj, null, 2);
-  } catch {
-    // best-effort regex
-    let out = raw || "";
-    if (name) out = out.replace(/"name"\s*:\s*"[^"]*"/, `"name": "${escapeJson(name)}"`);
-    out = out.replace(/"slug"\s*:\s*"[^"]*"/, `"slug": "${slug}"`);
-    if (packageName) {
-      // add or replace android.package
-      if (/"android"\s*:\s*{[\s\S]*?}/m.test(out)) {
-        if (/"package"\s*:\s*"[^"]*"/m.test(out)) {
-          out = out.replace(/"package"\s*:\s*"[^"]*"/m, `"package": "${packageName}"`);
-        } else {
-          out = out.replace(/"android"\s*:\s*{/, `"android": {\n      "package": "${packageName}",`);
-        }
-      }
-    }
-    return out;
-  }
-}
-
-function updateAppConfigJs(raw: string, name: string, slug: string, packageName: string): string {
-  let out = raw || "";
-
-  // name/slug/package are replaced opportunistically; do not assume a specific formatting
-  if (name) {
-    out = out.replace(/\bname\s*:\s*['"][^'"]*['"]/, `name: '${escapeJs(name)}'`);
-  }
-  if (slug) {
-    out = out.replace(/\bslug\s*:\s*['"][^'"]*['"]/, `slug: '${escapeJs(slug)}'`);
-  }
-  if (packageName) {
-    out = out.replace(/\bpackage\s*:\s*['"][^'"]*['"]/, `package: '${escapeJs(packageName)}'`);
-  }
-
-  // Enforce Android-only platforms (insert if missing)
-  if (/\bplatforms\s*:/.test(out)) {
-    out = out.replace(/\bplatforms\s*:\s*\[[^\]]*\]/, "platforms: ['android']");
-  } else {
-    // Insert near top of expo config if possible
-    if (/expo\s*:\s*{/.test(out)) {
-      out = out.replace(/expo\s*:\s*{/, "expo: {\n    platforms: ['android'],");
-    }
-  }
-
-  return out;
-}
-
-function escapeJson(s: string): string {
-  return s.replace(/\\/g, "\\\\").replace(/"/g, '\"');
-}
-
-function escapeJs(s: string): string {
-  return s.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 }

@@ -24,7 +24,7 @@ describe("project materializer fail-safe file hydration", () => {
 
     const materialized = materializeProjectFiles(
       [null, "broken", { content: "missing path" }, { path: "package.json", content: '{"name":"legacy"}' }] as unknown as ProjectFile[],
-      { name: "Demo App", slug: "demo-app", packageName: "com.demo.app" },
+      { name: "Demo App", slug: "demo-app", packageName: "com.demo.app", updateMetadata: "name" },
     );
 
     expect(materialized).toEqual([
@@ -38,4 +38,18 @@ describe("project materializer fail-safe file hydration", () => {
       },
     ]);
   });
+
+  it("preserves dynamic Expo config and does not add competing app.json", () => {
+    const dynamic = { path: "app.config.ts", content: "export default ({ config }) => ({ ...config, name: process.env.APP_NAME });" };
+    expect(materializeProjectFiles([dynamic], { name: "Edited", updateMetadata: "all" })).toEqual([dynamic]);
+  });
+
+  it("applies an explicit static rename while keeping platform, architecture and package data", () => {
+    const source = { expo: { name: "Old", slug: "old", platforms: ["android", "ios"], newArchEnabled: false, android: { package: "org.app" } } };
+    const input = [{ path: "app.json", content: JSON.stringify(source) }];
+    expect(materializeProjectFiles(input, { name: "Default Project" })).toEqual(input);
+    const [file] = materializeProjectFiles(input, { name: 'Mix "$&" 🎵', slug: "mix", updateMetadata: "name" });
+    expect(JSON.parse(file.content)).toEqual({ expo: { ...source.expo, name: 'Mix "$&" 🎵', slug: "mix" } });
+  });
+
 });

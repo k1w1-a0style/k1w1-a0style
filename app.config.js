@@ -72,6 +72,10 @@ module.exports = ({ config }) => {
 
   return {
     ...config,
+    android: {
+      ...config.android,
+      jsEngine: "jsc",
+    },
     extra: {
       ...extra,
       eas: {
