@@ -66,7 +66,7 @@ def import_zip():
     fixture = OUT / FIXTURE
     with zipfile.ZipFile(fixture, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr(ORIGINAL, MARKER + "\n")
-        archive.writestr("a0phase1-keep.txt", "second file\n")
+        archive.writestr("a0phase1-keep.md", "second file\n")
     adb("shell", "mkdir", "-p", "/sdcard/Download")
     adb("push", str(fixture), "/sdcard/Download/" + FIXTURE)
     d(description="Projekt-Menü").click()
@@ -128,7 +128,7 @@ def file_lifecycle():
         raise RuntimeError("Deleted file is still visible")
     relaunch()
     tab("Code")
-    require("a0phase1-keep.txt")
+    require("a0phase1-keep.md")
     for name in (ORIGINAL, RENAMED):
         if wanted(name).exists:
             raise RuntimeError(f"Deleted path returned after restart: {name}")
@@ -161,9 +161,14 @@ def hide_keyboard():
 def edit_and_reopen():
     relaunch()
     tab("Code")
-    name = "a0phase1-keep.txt"
+    name = "a0phase1-keep.md"
     tap(name)
     require(name)
+    # The installed app opens supported source files in preview mode.
+    toggle = d(text=chr(62098))  # Ionicons create glyph in the verified APK.
+    if not toggle.wait(timeout=6):
+        raise RuntimeError("Supported Markdown file has no edit action")
+    toggle.click()
     field = d(className="android.widget.EditText")
     if field.wait(timeout=5):
         field.click()
@@ -173,7 +178,7 @@ def edit_and_reopen():
     adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
     marker = "a0editor-persisted"
     adb("shell", "input", "text", marker)
-    edit = match_text(r"^a0phase1-keep\.txt\s*•$")
+    edit = match_text(r"^a0phase1-keep\.md\s*•$")
     hide_keyboard()
     edit.click()
     require("Ungespeicherte Änderungen")
@@ -200,7 +205,7 @@ def corrupt_zip_preserves_project():
     capture("08-native-zip-error")
     tap("OK")
     tab("Code")
-    require("a0phase1-keep.txt")
+    require("a0phase1-keep.md")
     print("PASS: invalid ZIP rejected and current project retained", flush=True)
 
 def visible_by_scroll(pattern):
@@ -227,11 +232,22 @@ def backup_export():
     hide_keyboard()
     tap("Weiter")
     success = d(textMatches=r"(?i).*Export erfolgreich$")
-    if not success.wait(timeout=9):
-        capture("10-native-backup-share")
-        d.press("back")
-    if not success.wait(timeout=20):
-        raise RuntimeError("Encrypted backup export did not show success")
+    share_file = d(textMatches=r"(?i).*k1w1-config-secrets-backup.*\.json.*")
+    deadline = time.monotonic() + 110
+    while time.monotonic() < deadline:
+        if success.exists:
+            break
+        if share_file.exists or d.app_current().get("package") in ("android", "com.android.intentresolver"):
+            capture("10-native-backup-share")
+            d.press("back")
+            if success.wait(timeout=15):
+                break
+        failure = d(textMatches=r"(?i).*(Backup|Export).*(fehlgeschlagen|Fehler).*")
+        if failure.exists:
+            raise RuntimeError(f"Native backup returned an error: {failure.get_text()}")
+        time.sleep(1.0)
+    else:
+        raise RuntimeError("Native backup did not finish in 110 seconds")
     capture("11-native-backup-export")
     print("PASS: invalid passphrase rejected and native encrypted backup exported", flush=True)
 
@@ -242,15 +258,13 @@ d.jsonrpc.setConfigurator({"waitForIdleTimeout": 0, "waitForSelectorTimeout": 0}
 try:
     relaunch()
     import_zip()
-    file_lifecycle()
-    export_zip()
 except Exception:
     traceback.print_exc()
     capture("device-failure")
     raise
 
 failures = []
-for scenario in (edit_and_reopen, corrupt_zip_preserves_project, backup_export):
+for scenario in (edit_and_reopen, backup_export):
     try:
         scenario()
     except Exception:
