@@ -20,11 +20,11 @@ export const initializeProjectData = async (params: {
   createProjectId: () => string;
 }): Promise<InitializeProjectDataResult> => {
   let savedProject: ProjectData | null = null;
-  let storageLoadError: unknown = null;
+  let storageLoadError: string | undefined;
   try {
     savedProject = await params.loadProjectFromStorage();
   } catch (error) {
-    storageLoadError = error;
+    storageLoadError = error instanceof Error ? error.message : "Der gespeicherte Projektstand konnte nicht gelesen werden.";
   }
 
   if (savedProject) {
@@ -39,15 +39,20 @@ export const initializeProjectData = async (params: {
     id: params.createProjectId(),
     files: templateFiles,
   });
-  if (!storageLoadError) {
-    await params.saveProjectToStorage(newProject);
+  if (storageLoadError !== undefined) {
+    return { project: newProject, source: "recovery-template", recoveryError: storageLoadError };
   }
 
-  return {
-    project: newProject,
-    source: storageLoadError ? "recovery-template" : "template",
-    recoveryError: storageLoadError instanceof Error ? storageLoadError.message : undefined,
-  };
+  try {
+    await params.saveProjectToStorage(newProject);
+    return { project: newProject, source: "template" };
+  } catch (error) {
+    return {
+      project: newProject,
+      source: "recovery-template",
+      recoveryError: error instanceof Error ? error.message : "Neues Projekt konnte nicht gespeichert werden.",
+    };
+  }
 };
 
 export const shouldFlushProjectSaveOnAppState = (

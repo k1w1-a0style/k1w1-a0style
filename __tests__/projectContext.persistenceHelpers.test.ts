@@ -62,6 +62,17 @@ describe("projectContextPersistenceHelpers", () => {
       expect(saveProjectToStorage).toHaveBeenCalledWith(result.project);
     });
 
+    it("retains a recoverable in-memory template when the first encrypted save fails", async () => {
+      const result = await initializeProjectData({
+        loadProjectFromStorage: async () => null,
+        loadTemplateFromFile: async () => [{ path: "App.tsx", content: "template" }],
+        saveProjectToStorage: async () => { throw new Error("SecureStore unavailable"); },
+        createProjectId: () => "temporary-project",
+      });
+      expect(result).toMatchObject({ source: "recovery-template", recoveryError: "SecureStore unavailable" });
+      expect(result.project.files).toEqual([{ path: "App.tsx", content: "template" }]);
+    });
+
     it("falls back to in-memory recovery template on storage decrypt errors without auto-save", async () => {
       const saveProjectToStorage = jest.fn(async () => undefined);
       const result = await initializeProjectData({

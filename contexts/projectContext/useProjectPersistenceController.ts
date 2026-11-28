@@ -33,12 +33,32 @@ export function useProjectPersistenceController({
   const [isLoading, setIsLoading] = useState(true);
   const [isRecoveryMode, setIsRecoveryMode] = useState(false);
   const [recoveryModeReason, setRecoveryModeReason] = useState<string | null>(null);
+  const reportedSaveError = useRef(false);
   const persistenceWriteBlockedRef = useRef(false);
 
   const persistProjectToStorage = useCallback(async (project: ProjectData) => {
     if (persistenceWriteBlockedRef.current || project !== projectDataRef.current) return;
     await saveProjectToStorage(project);
+    reportedSaveError.current = false;
   }, [projectDataRef]);
+
+  const reportSaveError = useCallback((error: unknown) => {
+    logger.error("[ProjectContext] Speichern fehlgeschlagen", { error });
+    if (!isMountedRef.current || reportedSaveError.current) return;
+    reportedSaveError.current = true;
+    Alert.alert("Projekt konnte nicht gespeichert werden", "Die Änderungen sind noch geöffnet.", [
+      { text: "Später", style: "cancel" },
+      {
+        text: "Erneut speichern",
+        onPress: () => {
+          const current = projectDataRef.current;
+          if (!current || !isMountedRef.current || persistenceWriteBlockedRef.current) return;
+          reportedSaveError.current = false;
+          persistenceSchedulerRef.current.queueSave(current);
+        },
+      },
+    ]);
+  }, [isMountedRef, projectDataRef]);
 
   const persistenceSchedulerRef = useRef(
     createProjectSaveScheduler({
@@ -46,9 +66,7 @@ export function useProjectPersistenceController({
       setTimeoutFn: setTimeout,
       debounceMs: SAVE_DEBOUNCE_MS,
       saveProjectToStorage: (project) => persistProjectToStorage(project),
-      onSaveError: (error) => {
-        logger.error("[ProjectContext] Save error", { error });
-      },
+      onSaveError: reportSaveError,
       canPersist: () => !persistenceWriteBlockedRef.current,
     }),
   );
@@ -98,6 +116,7 @@ export function useProjectPersistenceController({
       if (hadPendingSave && previous && !persistenceWriteBlockedRef.current) debouncedSave(previous);
       throw error;
     }
+    reportedSaveError.current = false;
     publishProject(project);
   }, [clearPendingSave, debouncedSave, projectDataRef, publishProject]);
 
@@ -159,15 +178,15 @@ export function useProjectPersistenceController({
           setIsRecoveryMode(true);
           setRecoveryModeReason(
             initialized.recoveryError ??
-              "Verschluesselte Projektdaten konnten nicht gelesen werden; Speicherung ist deaktiviert.",
+              "Der Projektstand ist nicht verfügbar. Die Wiederherstellung oder ein bestätigter Ersatz ist erforderlich.",
           );
-          logger.error("[ProjectContext] Verschluesselten Storage-Stand nicht geladen; Recovery-Template aktiv.", {
+          logger.error("[ProjectContext] Projektstand konnte nicht geladen oder gespeichert werden; Recovery-Template aktiv.", {
             reason: initialized.recoveryError ?? "unknown",
           });
           Alert.alert(
             "Projekt-Wiederherstellung erforderlich",
             initialized.recoveryError ??
-              "Gespeicherte verschluesselte Projektdaten konnten nicht geladen werden. Ein neues In-Memory-Template wurde geöffnet, ohne den vorhandenen Storage zu überschreiben.",
+              "Ein temporäres Projekt wurde geöffnet. Gespeicherte Projektdaten bleiben für die Wiederherstellung erhalten.",
           );
         } else {
           persistenceWriteBlockedRef.current = false;
@@ -204,14 +223,12 @@ export function useProjectPersistenceController({
           logger.info("✅ Background-Save erfolgreich");
         }
       },
-      onFlushError: (error) => {
-        logger.error("[ProjectContext] Background-Save fehlgeschlagen", { error });
-      },
+      onFlushError: reportSaveError,
     });
 
     const subscription = AppState.addEventListener("change", handleAppStateChange);
     return () => subscription.remove();
-  }, [projectDataRef, runWithProjectLock]);
+  }, [projectDataRef, reportSaveError, runWithProjectLock]);
 
   useEffect(() => () => clearPendingSave(), [clearPendingSave]);
 
