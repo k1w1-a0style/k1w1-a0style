@@ -1,6 +1,6 @@
 # 04 — Testing & Smoke Plan
 
-Stand: **2026-04-02 (Docs Konsolidierung)**
+Stand: **2026-11-24 (Patch 787, Foundation Repair)**
 
 Dieses Dokument beschreibt den **aktuellen manuellen Smoke-Plan**. Es ist bewusst kompakt und verweist fuer Detail-Checks auf die Test-/Runbook-Doku.
 
@@ -17,6 +17,8 @@ Schnell bestaetigen, dass der wichtigste Operator-Flow weiterhin stimmt:
 ## Manueller Smoke-Plan
 
 ### A. Lokale Baseline
+
+Auf `codex` aktiviert ein Commit mit `[android-smoke]` im Betreff den isolierten Android-Testbuild. Der Job prüft Start und Neustart auf API 35 und API 29 und hängt APK sowie Belege an den Actions-Lauf an.
 
 ```bash
 npm ci

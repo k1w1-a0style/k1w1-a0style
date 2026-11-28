@@ -2,13 +2,10 @@
 
 ## Aktueller Repo-Stand
 
-Stand: **2026-04-24 (Patch 786, GradleWrapperShaAndroidTaskVerification)**
-Zuletzt abgeschlossen: **Patch 786**
+Stand: **2026-11-24 (Patch 787, Foundation Repair)**
+Zuletzt abgeschlossen: **Patch 787**
 
-Kurzstatus:
-- Repo-Checks und Docs-/Contract-Gates sind auf dem dokumentierten Stand gruen gelaufen.
-- Zentrales Release-Gate ist `npm run release:ready`.
-- Ohne gesetzte Live-ENV bleibt der ehrliche lokale Status erwartungsgemaess **GELB**; **GRUEN** mit Live-ENV.
+Der [Phase-1-Status](docs/master-work-order/PHASE-01-STATUS.md) dokumentiert die Code- und Teststände. `npm run release:ready` bündelt die lokalen Prüfungen und kennzeichnet fehlende Live-Nachweise ausdrücklich.
 
 ## Schnellstart
 

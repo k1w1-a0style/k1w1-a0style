@@ -1,6 +1,6 @@
 # 07 — Diagnostics → Fix Playbook (Buildflow wasserdicht)
 
-Stand: **2026-04-16 (Truthfulness Block B: diagnostic fingerprint binding)**
+Stand: **2026-11-24 (Patch 787, Foundation Repair)**
 
 Dieses Dokument verbindet **alle existierenden Diagnostic Checks** mit den **Build-Readiness Items** aus `docs/06-build-readiness.md` und liefert pro Check einen **Fix-Pfad** (AutoFix vs. Manual) inkl. “Was danach erneut prüfen”.
 
@@ -23,7 +23,7 @@ Fix-Ausführung über UI: **Issue Detail → “Auto-Fix”** oder **“Fixen”
 ### 1.2 Pipeline Diagnostics (GitHub/EAS Repo-Side)
 Runner: `lib/diagnostics/buildPipelineDiagnostics.ts` (über `screens/DiagnosticScreen/hooks/diagnosticRunners.ts`)
 
-Ausführung über UI: **Diagnostic Screen → Scannen** (wenn Repo verknüpft)
+Ausführung über UI: **Diagnostic Screen → Scannen** (wenn Repo verknüpft). Für eine Build-Freigabe muss die Prüfung den finalen Remote-Commit erfassen. Nach einem Push oder Workflow-Fix entsprechend erneut prüfen.
 
 ### 1.3 CI AutoFix (Workflows / .gitignore / Secret names)
 Implementation: `lib/diagnostics/ciAutoFix.ts` + `lib/autoSyncRepoSecrets.ts`

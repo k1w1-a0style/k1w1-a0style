@@ -1,6 +1,6 @@
 # Supabase Deploy & Migrations Runbook
 
-Stand: **2026-04-02 (Docs Konsolidierung)**
+Stand: **2026-11-24 (Patch 787, Foundation Repair)**
 
 ## Ziel
 
@@ -15,6 +15,10 @@ Sichere, wiederholbare Schritte um:
 - `supabase` CLI installiert und am Projekt angemeldet
 - `.env`/Secrets vorhanden (Service Role Key **nie** in Logs/Issues posten)
 - Optional (lokal): Docker, wenn du Supabase lokal starten willst
+
+## Phase 1 – Reihenfolge des Rollouts
+
+Zuerst die Dispatch-Lifecycle-Migration in Staging prüfen. Die Build-Edge-Functions und Managed-Workflow-Dateien gemeinsam mit dem Client-Update einführen. Für Preview zuerst `preview_page` und anschließend `save_preview` aktualisieren.
 
 ## 1) Edge Functions deployen
 

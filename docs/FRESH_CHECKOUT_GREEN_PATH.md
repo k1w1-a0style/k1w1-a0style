@@ -1,6 +1,6 @@
 # Fresh Checkout Green Path
 
-Stand: **2026-04-24 (Patch 786, GradleWrapperShaAndroidTaskVerification)**
+Stand: **2026-11-24 (Patch 787, Foundation Repair)**
 
 Dieser Pfad ist bewusst **nur** fuer einen frischen lokalen Green-Run (ohne Historienballast).
 
@@ -10,7 +10,9 @@ Dieser Pfad ist bewusst **nur** fuer einen frischen lokalen Green-Run (ohne Hist
 - npm `>=10.0.0`
 - frischer Checkout ohne lokale Altartefakte
 
-## Pflichtpfad (gruen im frischen Checkout)
+## Pflichtpfad bei frischem Checkout
+
+Für aktuelle Prüfergebnisse siehe den [Phase-1-Status](master-work-order/PHASE-01-STATUS.md).
 
 ```bash
 npm ci

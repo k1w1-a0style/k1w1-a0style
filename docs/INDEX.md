@@ -1,6 +1,6 @@
 # Dokumentations-Index
 
-Stand: **2026-04-24 (Patch 786, GradleWrapperShaAndroidTaskVerification)**
+Stand: **2026-11-24 (Patch 787, Foundation Repair)**
 
 Dieser Index ist der **aktive Einstieg**. Er priorisiert Navigation statt Volltext-Wiederholung.
 
@@ -12,6 +12,7 @@ Dieser Index ist der **aktive Einstieg**. Er priorisiert Navigation statt Vollte
 4. [reviews/Review.md](reviews/Review.md) — aktuelle fachliche Review-SoT
 5. [reviews/RELEASE_READINESS_CODEX.md](reviews/RELEASE_READINESS_CODEX.md) — aktueller Release-Readiness-Befund
 6. [TODO.md](TODO.md) — offene Punkte / bewusst offene Entscheidungen
+7. [Phase-1-Status](master-work-order/PHASE-01-STATUS.md) — Reparaturen und Verifikation
 
 ## 2) Betrieb & Verträge
 

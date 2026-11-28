@@ -1,6 +1,6 @@
 # 06 — Build Readiness Gate (verbindlich)
 
-Stand: **2026-04-16 (Truthfulness Block B: diagnostic fingerprint binding)**
+Stand: **2026-11-24 (Patch 787, Foundation Repair)**
 
 ## Ziel
 Ein Build darf nur starten, wenn alle profilabhängigen Voraussetzungen erfüllt sind.
@@ -62,7 +62,7 @@ Kein stiller Fallback bei Repo/Branch/Profil/Secrets.
 ### 3.2 Service-Gate (Throw im Start-Service)
 Der Service muss dieselben Regeln servernah erzwingen, damit keine Umgehung via alternativen Call-Pfad möglich ist.
 
-**Verbindliche Regel:** Vor Git Push / Workflow Dispatch / Supabase invoke wird eine zentrale `assertBuildReadiness(...)` ausgeführt und wirft bei jedem Blocker.
+**Verbindliche Regel:** Der Startdienst prüft den lokalen Stand, ermittelt den finalen Remote-Commit und verlangt anschließend Diagnose- und CI-Lite-Freigaben für genau diesen Commit. Ändert sich der Branch-Head, ist eine erneute Freigabe erforderlich. Edge-Function und Workflow prüfen die Commit-SHA.
 
 ### 3.3 Warnung vs Blocker
 - **Blocker:** Repo ungültig, Branch leer, Profil ungültig, Token fehlt, Signing fehlt, Diagnostics fail/unknown, notwendige profilabhängige Secrets fehlen.

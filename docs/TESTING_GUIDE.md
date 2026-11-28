@@ -1,6 +1,6 @@
 # Testing Guide
 
-Stand: **2026-04-24 (Patch 786, GradleWrapperShaAndroidTaskVerification)**
+Stand: **2026-11-24 (Patch 787, Foundation Repair)**
 <!-- Legacy marker for docs contract tooling: Stand: **2026-04-02 (Docs Konsolidierung)** -->
 
 Ziel: klare Trennung zwischen **Pflichtchecks** (lokaler Gate-Basispfad) und **optionalen Zusatzchecks**.
@@ -17,6 +17,8 @@ npm run test:silent
 ```
 
 ## 2) Optionale Zusatzchecks (kontextabhaengig)
+
+Ein Push auf `codex` mit `[android-smoke]` im Commit-Betreff erzeugt gezielt einen isolierten Android-Testbuild. Import, Backup und externe Integrationen werden separat geprüft.
 
 ```bash
 npm run test:e2e:smoke

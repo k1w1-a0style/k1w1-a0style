@@ -1,6 +1,6 @@
 # 08 — Test Coverage Matrix
 
-Stand: **2026-04-07 (Patch 750 Contract-/Release-Truth Sync)**
+Stand: **2026-11-24 (Patch 787, Foundation Repair)**
 
 Diese Matrix beschreibt **den heute relevanten Testfokus**. Sie ist keine historische Lueckenliste alter Scanlaeufe mehr.
 
@@ -23,10 +23,10 @@ Diese Matrix beschreibt **den heute relevanten Testfokus**. Sie ist keine histor
 | Bereich | Erwartung |
 |---|---|
 | ZIP-Import | vor und nach dem Entpacken gehaertet |
-| Build-Readiness | fail-closed, repo/branch-scoped |
+| Build-Readiness | fail-closed für Repo, Branch, Dateistand und finalen Commit |
 | Persistenz | verschluesselt, Altstaende nur kontrolliert migriert |
 | Edge JSON-/Payload-Limits | byte-genau und fail-closed |
-| Auth / RBAC | JWT + Claim + scoped secret, keine stillen Legacy-Fallbacks |
+| Auth / RBAC | Routenabhängige JWT- oder Scoped-Admin-Policy und Job-Ownership |
 | Doku-SoT | README / INDEX / REVIEW / TODO / Runbooks konsistent |
 
 ## 3) Sinnvolle Folgechecks ausserhalb dieser Umgebung

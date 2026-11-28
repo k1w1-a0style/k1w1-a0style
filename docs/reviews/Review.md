@@ -1,6 +1,6 @@
 # REVIEW_DEEP_SCAN
 
-Stand: **2026-04-24 (Patch 786, GradleWrapperShaAndroidTaskVerification)**
+Stand: **2026-11-24 (Patch 787, Foundation Repair)**
 <!-- Legacy marker for docs contract tooling: Stand: **2026-04-02 (Docs Konsolidierung)** -->
 
 ## Rolle dieser Datei
@@ -11,7 +11,7 @@ Stand: **2026-04-24 (Patch 786, GradleWrapperShaAndroidTaskVerification)**
 
 ## Aktueller Gesamtstatus
 
-- Dokumentierter Repo-Stand: Patch 786.
+- Dokumentierter Repo-Stand: Patch 787. Nachweise und offene Abnahme stehen im [Phase-1-Status](../master-work-order/PHASE-01-STATUS.md).
 - Lokaler Verify-Status ohne Live-Variablen: erwartungsgemaess `OK_WITH_SKIPS`.
 - `OK_FULL` gilt nur mit gesetzten `EDGE_BASE_URL` + `EDGE_OPERATOR_JWT` (oder als explizit historisch belegter Voll-Live-Lauf).
 - Kein aktuell bekannter technischer High-Priority-Restpunkt im Repo-Scope; offene Themen sind in `docs/TODO.md` getrennt gelistet.
@@ -42,5 +42,5 @@ Stand: **2026-04-24 (Patch 786, GradleWrapperShaAndroidTaskVerification)**
 
 ## Was heute aktiv gilt
 
-- Preview-Secret-Vertrag: aktiv **hash-only** (kein Legacy-Raw-Fallback in der aktiven SoT).
+- Neue Preview-Zugriffstokens werden serverseitig **hash-only** als SHA-256-Digest gespeichert. v1-Links bleiben bis zu ihrem regulären Ablauf lesbar.
 - Keine offenen Repo-Muss-Punkte im aktuellen Repo-Scope; externe Themen bleiben separat/offen dokumentiert.

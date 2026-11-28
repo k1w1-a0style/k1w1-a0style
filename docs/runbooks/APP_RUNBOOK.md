@@ -1,6 +1,6 @@
 # App Runbook (QA / Operator)
 
-Stand: **2026-04-09 (Patch 770, ResidualRestblockFinalization + LiveContractTruthSync)**
+Stand: **2026-11-24 (Patch 787, Foundation Repair)**
 
 Ziel: In <30 Minuten reproduzierbar von „frisches Setup“ zu „Build gestartet“ inkl. klarer Failure- und Re-Run-Entscheidungen.
 
@@ -57,7 +57,7 @@ Ziel: In <30 Minuten reproduzierbar von „frisches Setup“ zu „Build gestart
 - Build-Screen: Job-Status + Zeitstempel prüfen.
 - `Terminal` Screen auf letzte Fehler prüfen.
 - GitHub Actions Run öffnen (z. B. `eas-link.yml`, `k1w1-triggered-build.yml`).
-- Danach 1x kontrollierter Retry (siehe Re-run Strategy).
+- Bei unklarem Dispatch-Ausgang zuerst den bestehenden Job und seine korrelierte GitHub-Ausführung prüfen. Danach gegebenenfalls erneut starten.
 
 ### 2) Workflow Dispatch 404
 - Prüfen: Repo/Branch korrekt? Workflow-Datei im Ziel-Repo vorhanden?

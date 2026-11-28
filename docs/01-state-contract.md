@@ -4,7 +4,7 @@
 
 > Quick Reference (kompakt): `docs/14-state-quickref.md`
 
-Stand: **2026-04-02 (Docs Konsolidierung)**
+Stand: **2026-11-24 (Patch 787, Foundation Repair)**
 
 ## A) Global State Inventory
 
@@ -105,7 +105,7 @@ Stand: **2026-04-02 (Docs Konsolidierung)**
 
 ## C.2 Persistenzgrenzen
 
-- **Projektweite Domäne** (`ProjectData`) wird als verschlüsselter JSON-Blob in AsyncStorage gespeichert (`k1w1_project_data`); Bestandsdaten im alten Klartextformat werden beim Laden kontrolliert auf die verschlüsselte Persistenz migriert.
+- **Projektweite Domäne** (`ProjectData`) wird als AES-GCM-verschlüsselter JSON-Blob in AsyncStorage gespeichert (`k1w1_project_data`). Größere Blobs werden in neue Chunks geschrieben und vor dem Umschalten zurückgelesen. Lesefehler aktivieren Recovery. Lesbare Klartextbestände werden bei verfügbarer Kryptografie migriert.
 - **Feature-Flags/Lights** bleiben absichtlich als separate AsyncStorage Keys.
 - **Secrets** bleiben in SecureStore; Legacy AsyncStorage Service-Role-Key wird migriert und entfernt.
 

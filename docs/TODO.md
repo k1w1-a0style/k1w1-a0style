@@ -1,6 +1,6 @@
 # TODO
 
-Stand: **2026-04-24 (Patch 786, GradleWrapperShaAndroidTaskVerification)**
+Stand: **2026-11-24 (Patch 787, Foundation Repair)**
 <!-- Legacy marker for docs contract tooling: Stand: **2026-04-02 (Docs Konsolidierung)** -->
 
 > Ehrliche Restpunkt-SoT: diese Datei fokussiert auf **offene** bzw. bewusst offene Punkte.
@@ -13,7 +13,7 @@ Die fruehere Aussage "keine offenen Repo-Muss-Punkte" war in dieser Pauschalform
 
 ## 1) In diesem Durchlauf im Repo gefixt (nicht-live)
 
-- Preview-Secret-Vertrag bleibt aktiv **hash-only** (kein Legacy-Raw-Fallback als aktive Wahrheit).
+- Neue Preview-Zugriffstokens werden serverseitig **hash-only** als SHA-256-Digest gespeichert. Für v1-Links endet die Kompatibilität mit ihrer regulären TTL.
 - Preview-Haertung ist als umgesetzt dokumentiert (u. a. strictere Defaults, produktionsseitig kein impliziter esm.sh-Default aktiv).
 - Android-Backup-Haertung ist umgesetzt (`android:allowBackup="false"` + defensive Backup-Regeln).
 - CI/CD-Writeback-Haertung ist umgesetzt (Least-Privilege; kein globales Writeback als Default).
@@ -21,8 +21,8 @@ Die fruehere Aussage "keine offenen Repo-Muss-Punkte" war in dieser Pauschalform
 
 ## 2) Aktueller Kurzstatus (Repo-seitig)
 
-- Kein aktuell bekannter technischer High-Priority-Restpunkt im Repo-Stand von Patch 786.
-- Pflicht-Gates laufen auf dokumentiertem Stand gruen; ohne Live-ENV ist `release:ready` erwartbar `GELB` (kein `ROT`).
+- Offene Abnahme und Integrationsrisiken der Reparatur stehen im [Phase-1-Status](master-work-order/PHASE-01-STATUS.md).
+- `release:ready` weist übersprungene Live-Prüfungen separat aus.
 
 ## 3) Bewusst offene Produkt-/Betriebsentscheidungen
 

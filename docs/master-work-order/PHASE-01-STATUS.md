@@ -11,14 +11,14 @@
 
 | Paket | Status | Befund und nächster Prüfschritt |
 | --- | --- | --- |
-| A Storage | Gezielt verifiziert | v2-Generationen, Rücklesen vor Commit, Schreibreihenfolge, Schutz vor veralteten Snapshots, explizite Recovery und Verschlüsselung ohne Klartext-Fallback. Native Prüfung offen. |
-| B Mutationen | In Arbeit | KI, Editor und Diagnose entlang der tatsächlichen Aufrufe prüfen. |
-| C GitHub | In Arbeit | Vollständigkeit des Pulls als Voraussetzung für Mirror-Löschungen sichern. |
-| D CI / Build | In Arbeit | `ci.yml` ohne Push-Trigger für `codex`; Konflikt der Jest-Optionen in `release_ready.sh` bestätigt. Build-SHA, Dispatch und Auth werden separat geprüft. |
-| E Backend | In Arbeit | Preview-Tokens, Autorisierung und Repository-Policy prüfen. |
-| F Archive / Backup | In Arbeit | ZIP und Transaktionsrecovery entlang der realen Einstiegspfade prüfen. |
-| G Materialisierung | Gezielt verifiziert | Statische Änderungen nur bei expliziter Aktion. Dynamische Expo-Konfiguration und Plattform-/Architektureinstellungen bleiben beim Auflösen des Dateibestands erhalten. |
-| Abschluss | Offen | Regression, CI, Android und unabhängige Review. |
+| A Storage | Lokal geprüft | v2-Generationen mit Rücklesen, Schutz vor veralteten Revisionen, AES-GCM, stabile Projekt-ID und Recovery mit Wiederholung. |
+| B Mutationen | Lokal geprüft | KI-Delete und Rename bis zum erneut geladenen verschlüsselten Zustand. Konfliktprüfung, atomare Anwendung, Undo und begrenzter JSON-Merge. |
+| C GitHub | Lokal geprüft | Vollständige oder partielle SHA-Snapshots, bestätigtes Mirror, Projektwechsel-Schutz, explizite Branches, konservative Behandlung nicht unterstützter Dateimodi. |
+| D CI / Build | Lokal geprüft | Freigaben prüfen den exakten Remote-Commit. Dispatch, atomarer Claim, Ablauf unbeanspruchter Jobs nach 15 Minuten und Zustandsabgleich. |
+| E Backend | Lokal geprüft | Scoped-Admin- und Operator-Pfade, Job-Ownership, Repository-Allowlist, Preview-Tokens mit Hash und Ablauf sowie autorisierte Rate-Limits. |
+| F Archive / Backup | Lokal geprüft | Konsistenter ZIP-Import und Export, Lesefehler-Schutz, Journal und globale Wiederherstellung auch nach Projektwechsel. |
+| G Materialisierung | Lokal geprüft | Statische Änderungen nur bei expliziter Aktion. Dynamische Expo-Konfiguration und die absichtlich gelöschten Dateien bleiben beim Laden erhalten. |
+| Abschluss | Externe Abnahme offen | Actions, installierbarer Android-Build, API 29/35, native Dateivorgänge und Staging. |
 
 ## Erstes Arbeitspaket
 
@@ -29,3 +29,26 @@
 - Für Stage und Commit liegt ein gezielter Fehlernachweis vor. Die neue Suite war auf der Ausgangslogik 4-mal rot. Der kombinierte eigene Testlauf nach Umsetzung war in 14 Suites mit 127 Tests grün.
 - Expo-Bundle für Android exportiert erfolgreich. JSC-Konfiguration und CommonJS-Einstieg von libsodium korrigiert. Lokaler Gradle-Wrapper-Download per SHA bestätigt. Gradle kann die Plugin-Repositories in diesem Runner nicht erreichen. Opt-in-Testjob auf `codex` verwendet eine isolierte App-ID ohne Expo Updates.
 - npm-Audit vor Reparatur meldete 3 kritische und 18 hohe Einträge. Nach den getesteten Overrides sind beide bei 0. Übrig sind 26 moderate und 1 niedriger Eintrag.
+
+
+## Verifikation
+
+- `npm run test:silent` am 28. November 2026 mit 493 Suites, 2.289 Tests und 3 Snapshots erfolgreich. Die Suite enthält die vorhandenen E2E-Smokes.
+- `npm run verify:release` meldet `OK_WITH_SKIPS`. App- und Edge-Typecheck, Strict, Unused, Doku-, Workflow- und RLS-Guards bestanden. Dem Live-Check fehlen Staging-URL und Operator-JWT.
+- `npm run audit:types` und `npm run audit:imports` bestanden. `npm audit` meldet 0 kritisch, 0 hoch, 26 moderat und 1 niedrig.
+- Die unabhängige Review bestätigte vier Risiken. Explizite ZIP-Verzeichnisse werden akzeptiert. Nach Projektwechsel darf der Rollback globale Daten wiederherstellen und den neuen Projektlink behalten. Vor dem Build wird ein vollständiger Remote-Vergleich nachgewiesen. Ein unbeanspruchter Job läuft aus und ein später Workflow darf ihn nicht mehr beanspruchen.
+- Der erste Push nach der Reparatur des Speichers war `33a99f980da324d209dac53ab19021e8f55e5db5`. Er hat den regulären [codex-CI-Lauf](https://github.com/k1w1-a0style/k1w1-a0style/actions/runs/45448634133) gestartet. Dessen rote Vertragsassertionen wurden im Zuge der Integration aktualisiert. Der abschließende Lauf hängt am finalen Push.
+
+## Rollout und Grenzen
+
+1. In Staging die Migration `20261124090000_build_dispatch_lifecycle.sql` mit bestehenden Jobs prüfen. Die Build-Edge-Functions und passende Managed Workflows zusammen einführen. Auf den Ziel-Repositories die neue Trigger-Version auf dem Default-Branch bereitstellen, da GitHub dort das `repository_dispatch`-Event auflöst. Anschließend Diagnose und CI-Lite für den gewünschten SHA neu ausführen.
+2. `preview_page` vor `save_preview` ausrollen. Bestehende v1-Links laufen regulär ab. Die produktive Datenbank, Edge Functions und Secrets wurden in diesem Auftrag nicht verändert.
+3. Der Android-Testbuild hat eine eigene Paket-ID und verwendet den eingebetteten JavaScript-Bundle. Die CI prüft Start und Neustart mit demselben APK auf API 35 und API 29. Speicher, ZIP und Backup mit erzwungenem Prozessabbruch bleiben als native Abnahme offen, bis sie am Gerät nachgewiesen sind.
+4. Mirror bleibt bei gefilterten, nicht unterstützten oder unvollständigen Remote-Dateien gesperrt. Statische App-JSON-Dateien übernehmen nur ausdrücklich angeforderte Metadatenänderungen. Dynamische Konfigurationen sind von Hand zu bearbeiten.
+
+## Phase 2 – priorisierte Übergabe
+
+1. Doppelte CI-Lite-Artifact-Parser in `useCiLiteWorkflowHelpers` und `useCiLiteWorkflowArtifactHelpers` sichten und deren Laufzeitimporte vereinheitlichen. Legacy-SHA-Felder auslaufen lassen, sobald aktualisierte Workflow-Templates eingerichtet sind.
+2. Unbenutzten Export `materializeProjectData` entfernen, falls externe Aufrufer ausgeschlossen sind. Veraltete Kompatibilität und reine Quelltext-Vertragstests getrennt von verhaltensbasierten Regressionen abbauen.
+3. Speicherprofil für große Projekte auf älterem Android messen. Derzeit wird der aktive verschlüsselte Zustand vor einem normalen Commit gelesen und authentifiziert. Bei belegtem Bedarf dateibasierten Speicher oder SQLite mit Migration evaluieren.
+4. Workflow- und Patchlog-Dopplungen reduzieren. Moderate Dependencies am Expo-Kompatibilitätspfad prüfen. Native und Staging-Nachweise aus Phase 1 vor einer Release-Freigabe ergänzen.
