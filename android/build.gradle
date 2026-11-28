@@ -3,13 +3,13 @@
 buildscript {
   ext {
     // Keep Kotlin/AGP/KSP versions in one place so every Gradle plugin resolves
-    // the same combination that works with Expo SDK 54 + React Native 0.76.
+    // the same combination that works with Expo SDK 54 + React Native 0.81.
     gradlePluginVersion = findProperty('android.gradlePluginVersion')
       ?: findProperty('gradlePluginVersion') ?: '8.7.3'
     kotlinVersion = findProperty('android.kotlinVersion')
-      ?: findProperty('kotlinVersion') ?: '2.0.21'
+      ?: findProperty('kotlinVersion') ?: '2.1.20'
     kspVersion = findProperty('android.kspVersion')
-      ?: findProperty('kspVersion') ?: '2.0.21-1.0.28'
+      ?: findProperty('kspVersion') ?: '2.1.20-2.0.1'
   }
   repositories {
     google()
@@ -38,7 +38,7 @@ allprojects {
     mavenCentral()
   }
   
-  // Force all Kotlin dependencies to use version 2.0.21
+  // Force all Kotlin dependencies to use version 2.1.20
   configurations.all {
     resolutionStrategy {
       force "org.jetbrains.kotlin:kotlin-stdlib:${rootProject.ext.kotlinVersion}"
