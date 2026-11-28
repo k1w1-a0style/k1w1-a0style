@@ -45,6 +45,9 @@ run_check() {
     echo "$(echo "$output" | tail -n20)"
   else
     echo "[release:ready] PASS: $name"
+    if [[ "$name" == "Tests" || "$name" == "verify:release" ]]; then
+      echo "$output" | grep -E '^(Test Suites:|Tests:|Snapshots:|Time:|\[verify:release\] (SKIPPED_CHECKS|OK_))' || true
+    fi
   fi
 }
 

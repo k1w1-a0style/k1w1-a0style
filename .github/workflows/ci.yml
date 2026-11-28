@@ -58,32 +58,44 @@ jobs:
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/smoke.jks" --ks-pass pass:android --out smoke-artifacts/K1W1_A0STYLE_Test.apk "$unsigned"
           "$tools/apksigner" verify smoke-artifacts/K1W1_A0STYLE_Test.apk
           git rev-parse HEAD > smoke-artifacts/commit.txt
-      - name: Android 15 launch and restart smoke
+      - name: Android 15 and 10 launch and restart smoke
         run: |
           set -euo pipefail
-          image='system-images;android-35;google_apis;x86_64'
-          sdkmanager "$image"
-          echo no | avdmanager create avd --force --name foundation35 --package "$image"
           sudo chmod a+rw /dev/kvm
-          emulator -avd foundation35 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect > smoke-artifacts/emulator.log 2>&1 &
-          trap 'adb logcat -d > smoke-artifacts/logcat.txt || true; adb emu kill || true' EXIT
-          timeout 180 adb wait-for-device
-          for attempt in $(seq 1 90); do
-            if [[ "$(adb shell getprop sys.boot_completed | tr -d '[:space:]')" == 1 ]]; then break; fi
-            sleep 2
-          done
-          [[ "$(adb shell getprop sys.boot_completed | tr -d '[:space:]')" == 1 ]]
-          adb shell input keyevent 82
-          adb install smoke-artifacts/K1W1_A0STYLE_Test.apk
           package=com.k1w1.a0style.phase1test
-          for launch in first restart; do
-            adb shell am start -W -n "$package/com.k1w1.a0style.MainActivity"
-            sleep 8
-            adb shell pidof "$package"
-            adb shell uiautomator dump /sdcard/k1w1-smoke.xml
-            adb pull /sdcard/k1w1-smoke.xml "smoke-artifacts/${launch}.xml"
-            grep -qF 'package="'"${package}"'"' "smoke-artifacts/${launch}.xml"
-            adb shell am force-stop "$package"
+          for api in 35 29; do
+            image="system-images;android-${api};google_apis;x86_64"
+            sdkmanager "$image"
+            echo no | avdmanager create avd --force --name "foundation${api}" --package "$image"
+            emulator -avd "foundation${api}" -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect > "smoke-artifacts/emulator-${api}.log" 2>&1 &
+            emulator_pid=$!
+            stop_emulator() {
+              adb logcat -d > "smoke-artifacts/logcat-${api}.txt" || true
+              adb emu kill || true
+              wait "$emulator_pid" || true
+            }
+            trap stop_emulator EXIT
+            timeout 180 adb wait-for-device
+            for attempt in $(seq 1 90); do
+              if [[ "$(adb shell getprop sys.boot_completed | tr -d '[:space:]')" == 1 ]]; then break; fi
+              sleep 2
+            done
+            [[ "$(adb shell getprop sys.boot_completed | tr -d '[:space:]')" == 1 ]]
+            adb shell input keyevent 82
+            adb install -g smoke-artifacts/K1W1_A0STYLE_Test.apk
+            for launch in first restart; do
+              adb shell am start -W -n "$package/com.k1w1.a0style.MainActivity"
+              sleep 8
+              adb shell pidof "$package"
+              adb shell uiautomator dump /sdcard/k1w1-smoke.xml
+              ui="smoke-artifacts/api-${api}-${launch}.xml"
+              adb pull /sdcard/k1w1-smoke.xml "$ui"
+              grep -qF 'package="'"${package}"'"' "$ui"
+              grep -q 'text="Chat"\|content-desc="Chat[,"]' "$ui"
+              adb shell am force-stop "$package"
+            done
+            stop_emulator
+            trap - EXIT
           done
       - name: Upload Android test APK and smoke evidence
         if: always()
