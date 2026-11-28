@@ -1,4 +1,4 @@
-name: Prepare APK for interactive Android QA
+name: Phase 1 native file and ZIP QA
 
 on:
   push:
@@ -9,10 +9,13 @@ permissions:
   actions: read
 
 jobs:
-  apk:
+  native-project:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 14
     steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
       - name: Retrieve and validate the same signed APK
         env:
           GH_TOKEN: ${{ github.token }}
@@ -25,10 +28,71 @@ jobs:
           printf '%s  %s\n' \
             c2896d48756d53e5a28fc8abdcd8cf5054827e01371fff5de5c956deb853145c \
             previous-build/K1W1_A0STYLE_Test.apk | sha256sum -c
-      - name: Make the same APK available for emulator installation
+      - name: Install Android SDK command-line tools
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          sdk="$RUNNER_TEMP/android-sdk"
+          archive="$RUNNER_TEMP/android-cmdline-tools.zip"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip \
+            -o "$archive"
+          echo "7ec965280a073311c339e571cd5de778b9975026cfcbe79f2b1cdcb1e15317ee  $archive" | sha256sum --check
+          mkdir -p "$sdk/cmdline-tools"
+          unzip -q "$archive" -d "$sdk/cmdline-tools"
+          mv "$sdk/cmdline-tools/cmdline-tools" "$sdk/cmdline-tools/latest"
+          { yes || true; } | "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" --licenses
+          {
+            echo "ANDROID_HOME=$sdk"
+            echo "ANDROID_SDK_ROOT=$sdk"
+          } >> "$GITHUB_ENV"
+          {
+            echo "$sdk/cmdline-tools/latest/bin"
+            echo "$sdk/platform-tools"
+            echo "$sdk/emulator"
+          } >> "$GITHUB_PATH"
+      - name: Android 10 ZIP and persisted file operations
+        timeout-minutes: 11
+        run: |
+          set -euo pipefail
+          mkdir -p device-evidence
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/foundation-android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          python3 -m venv "$RUNNER_TEMP/phase1-ui-env"
+          "$RUNNER_TEMP/phase1-ui-env/bin/pip" install --disable-pip-version-check uiautomator2==3.7.1
+          sudo chmod a+rw /dev/kvm
+          package='system-images;android-29;google_apis;x86_64'
+          timeout -k 10s 280s sdkmanager platform-tools emulator "$package"
+          printf 'no\n' | timeout -k 5s 60s avdmanager create avd --name foundation29 --package "$package" --path "$ANDROID_AVD_HOME/foundation29.avd"
+          avds="$(emulator -list-avds)"
+          grep -Fxq foundation29 <<< "$avds"
+          emulator -avd foundation29 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > device-evidence/emulator.log 2>&1 &
+          emulator_pid=$!
+          finish() {
+            timeout -k 3s 15s adb -e logcat -d > device-evidence/logcat.txt || true
+            timeout -k 3s 10s adb -e emu kill || true
+            kill "$emulator_pid" 2>/dev/null || true
+          }
+          trap finish EXIT
+          deadline=$((SECONDS + 185))
+          boot=""
+          while (( SECONDS < deadline )); do
+            kill -0 "$emulator_pid" 2>/dev/null
+            boot="$(timeout -k 2s 6s adb -e shell getprop sys.boot_completed 2>/dev/null || true)"
+            if [[ "${boot//[[:space:]]/}" == 1 ]]; then break; fi
+            sleep 2
+          done
+          [[ "${boot//[[:space:]]/}" == 1 ]]
+          timeout 10s adb -e shell input keyevent 82
+          timeout 90s adb -e install -g previous-build/K1W1_A0STYLE_Test.apk
+          timeout -k 10s 300s "$RUNNER_TEMP/phase1-ui-env/bin/python" scripts/phase1-device-files-qa.py
+      - name: Upload native file evidence
+        if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          path: previous-build/K1W1_A0STYLE_Test.apk
-          archive: false
-          if-no-files-found: error
-          retention-days: 1
+          name: phase1-native-project-api29
+          path: device-evidence/
+          if-no-files-found: warn
+          retention-days: 7
