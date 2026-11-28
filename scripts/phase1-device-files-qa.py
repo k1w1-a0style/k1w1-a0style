@@ -4,6 +4,7 @@ import subprocess
 import time
 import traceback
 import zipfile
+from xml.etree import ElementTree
 import uiautomator2 as u2
 
 PKG = "com.k1w1.a0style.phase1test"
@@ -77,6 +78,25 @@ def import_zip():
     tap("OK")
     print("PASS: selected, extracted and committed the native ZIP import", flush=True)
 
+def tap_dialog_action(label):
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        nodes = ElementTree.fromstring(d.dump_hierarchy())
+        hits = []
+        for node in nodes.iter("node"):
+            value = node.get("text", "") or node.get("content-desc", "")
+            if "".join(value.split()).casefold() != "".join(label.split()).casefold():
+                continue
+            x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds", "")))
+            if x2 > x1 and y2 > y1:
+                hits.append(((y1+y2)//2, (x1+x2)//2))
+        if hits:
+            y, x = max(hits)
+            d.click(x, y)
+            return
+        time.sleep(0.5)
+    raise RuntimeError(f"Dialog action absent: {label}")
+
 def file_lifecycle():
     tab("Code")
     require(ORIGINAL).long_click(duration=0.9)
@@ -85,10 +105,11 @@ def file_lifecycle():
     if not edit.wait(timeout=12):
         raise RuntimeError("Rename text field absent")
     edit.set_text(RENAMED)
-    choices = wanted("Umbenennen")
-    if choices.count < 1:
-        raise RuntimeError("Rename button absent")
-    choices[choices.count - 1].click()
+    # Close the input method before locating the action button in the modal.
+    if d(description="Done").wait(timeout=4):
+        d.press("back")
+        time.sleep(0.6)
+    tap_dialog_action("Umbenennen")
     require(RENAMED)
     if wanted(ORIGINAL).exists:
         raise RuntimeError("Original name survived rename")
@@ -102,8 +123,7 @@ def file_lifecycle():
     require(RENAMED).long_click(duration=0.9)
     tap("Löschen")
     require("Löschen bestätigen")
-    actions = wanted("Löschen")
-    actions[actions.count - 1].click()
+    tap_dialog_action("Löschen")
     if not wanted(RENAMED).wait_gone(timeout=18):
         raise RuntimeError("Deleted file is still visible")
     relaunch()
