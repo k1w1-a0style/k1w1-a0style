@@ -1,17 +1,18 @@
+import type { ReplaceProjectFiles } from "../../../contexts/projectContext/projectContext.contracts";
 import type { MutableRefObject } from "react";
 import type { BuildMode } from "../../../components/diagnostics/ModeSelector";
 import type { TabKey } from "../../../components/diagnostics/SegmentedTabs";
 import type { IssueDetail } from "../../../components/diagnostics/IssueDetailSheet";
 import type { PreflightCheckResult } from "../../../lib/diagnostics/preflightTypes";
 import type { Status } from "../types";
-import type { ProjectData, ProjectFile } from "../../../shared/types/project";
+import type { ProjectData } from "../../../shared/types/project";
 
 export type UseDiagnosticScreenOptions = {
   projectData: ProjectData | null;
   linkedRepo: string;
   linkedBranch?: string;
   setPreferredBuildProfile?: (mode: BuildMode) => void;
-  replaceProjectFiles: (files: ProjectFile[]) => Promise<void>;
+  replaceProjectFiles: ReplaceProjectFiles;
 };
 
 export type RunDiagnostics = (opts?: { resetSelection?: boolean; resetHistory?: boolean }) => Promise<void>;

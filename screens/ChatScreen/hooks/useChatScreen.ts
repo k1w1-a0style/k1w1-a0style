@@ -48,7 +48,7 @@ export const useChatScreen = () => {
     messages,
     isLoading: isProjectLoading,
     addChatMessage,
-    updateProjectFiles,
+    applyChatProjectChange,
     autoFixRequest,
     clearAutoFixRequest,
   } = useProject();
@@ -191,7 +191,7 @@ export const useChatScreen = () => {
     messages,
     projectFiles,
     addChatMessage,
-    updateProjectFiles,
+    applyChatProjectChange,
     autoFixRequest,
     clearAutoFixRequest,
     hardScrollToBottom,

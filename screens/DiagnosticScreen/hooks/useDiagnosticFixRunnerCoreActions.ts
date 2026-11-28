@@ -96,7 +96,8 @@ export function useDiagnosticFixRunnerCoreActions(params: {
 
   const applyPatch = useCallback<ApplyPatchFn>(
     async (label, patch) => {
-      if (!projectRef.current) throw new Error("Kein Projekt geladen.");
+      const project = projectRef.current;
+      if (!project?.id) throw new Error("Kein Projekt mit gültiger ID geladen.");
       if (applyBusyRef.current) return;
 
       applyBusyRef.current = true;
@@ -110,7 +111,9 @@ export function useDiagnosticFixRunnerCoreActions(params: {
           replaceProjectFiles,
         });
 
-        projectRef.current = { ...projectRef.current, files: result.nextFiles };
+        if (projectRef.current === project) {
+          projectRef.current = { ...project, files: result.nextFiles };
+        }
         setHistory((prev) => [result.historyEntry, ...prev].slice(0, FIX_RUNNER_MAX_HISTORY));
 
         return {
@@ -152,13 +155,16 @@ export function useDiagnosticFixRunnerCoreActions(params: {
     if (mountedRef.current) setApplyBusy(true);
 
     try {
+      const project = projectRef.current;
+      if (!project?.id) throw new Error("Kein Projekt mit gültiger ID geladen.");
       const nextFiles = await undoHistoryEntry({
         entry: last,
-        currentFiles: projectRef.current?.files ?? [],
+        projectId: project.id,
+        currentFiles: project.files,
         replaceProjectFiles,
       });
-      if (projectRef.current) {
-        projectRef.current = { ...projectRef.current, files: nextFiles };
+      if (projectRef.current === project) {
+        projectRef.current = { ...project, files: nextFiles };
       }
       setHistory((prev) => prev.slice(1));
     } catch (e: unknown) {
@@ -185,21 +191,24 @@ export function useDiagnosticFixRunnerCoreActions(params: {
 
           let undone = 0;
           try {
+            const project = projectRef.current;
+            if (!project?.id) return;
             const undoResult = await undoHistoryEntries({
               entries: history,
-              currentFiles: projectRef.current?.files ?? [],
+              projectId: project.id,
+              currentFiles: project.files,
               replaceProjectFiles,
             });
             undone = undoResult.undone;
             if (undoResult.failedMessage) {
               Alert.alert(
                 "Undo All fehlgeschlagen",
-                `Abgebrochen nach ${undone} Fix(es): ${undoResult.failedMessage}`,
+                undoResult.failedMessage,
               );
             }
             if (mountedRef.current && undone > 0) {
-              if (projectRef.current) {
-                projectRef.current = { ...projectRef.current, files: undoResult.nextFiles };
+              if (projectRef.current === project) {
+                projectRef.current = { ...project, files: undoResult.nextFiles };
               }
               setHistory((prev) => prev.slice(undone));
               Alert.alert("✓ Undo", `${undone} Fix(es) rückgängig gemacht.`);

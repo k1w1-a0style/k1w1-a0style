@@ -46,7 +46,9 @@ const makeOrchestratorResult = (overrides: Partial<OrchestratorResult> = {}): Or
 });
 const createFlow = (options: FlowOptions = {}) => {
   const addChatMessage = jest.fn();
-  const updateProjectFiles = jest.fn().mockResolvedValue(undefined);
+  const applyChatProjectChange = jest.fn().mockResolvedValue({
+        applyResult: { files: [], created: ["App.tsx"], updated: [], skipped: [] }, driftDetected: false,
+      });
   const hardScrollToBottom = jest.fn();
   const setIsStreaming = jest.fn();
   const setStreamingMessage = jest.fn();
@@ -60,7 +62,7 @@ const createFlow = (options: FlowOptions = {}) => {
       projectFiles:
         options.projectFiles ?? [{ path: "App.tsx", content: "export default function App() { return null; }" }],
       addChatMessage,
-      updateProjectFiles,
+      applyChatProjectChange,
       autoFixRequest: null,
       clearAutoFixRequest: jest.fn(),
       hardScrollToBottom,
@@ -121,29 +123,15 @@ describe("useChatAIFlow input validation", () => {
       }),
     );
   });
-  it("sanitizes xss-like input before it reaches the provider", async () => {
+  it("preserves source markup in the provider request and chat history", async () => {
     const { result, addChatMessage } = createFlow();
+    const input = 'Prüfe in index.html: <script>const version = 1;</script>';
     await act(async () => {
-      await result.current.handleSendWithMeta(
-        '<script>alert("x")</script> Bitte aktualisiere App.tsx',
-      );
+      await result.current.handleSendWithMeta(input);
     });
     const builderMessages = mockedRunOrchestrator.mock.calls[0]?.[3] ?? [];
-    const joined = JSON.stringify(builderMessages);
-    expect(joined).not.toContain("<script>");
-    expect(joined).toContain("Bitte aktualisiere App.tsx");
-    expect(addChatMessage).toHaveBeenCalledWith(
-      expect.objectContaining({
-        role: "system",
-        content: expect.stringContaining("bereinigt"),
-      }),
-    );
-    expect(addChatMessage).toHaveBeenCalledWith(
-      expect.objectContaining({
-        role: "user",
-        content: expect.not.stringContaining("<script>"),
-      }),
-    );
+    expect(JSON.stringify(builderMessages)).toContain(input);
+    expect(addChatMessage).toHaveBeenCalledWith(expect.objectContaining({ role: "user", content: input }));
   });
   it("keeps normal history but filters local preview/meta-only history out of provider context", async () => {
     const { result } = createFlow({

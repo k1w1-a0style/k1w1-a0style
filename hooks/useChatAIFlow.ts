@@ -9,7 +9,6 @@ import {
 import { getInputValidationMessage } from "./chatAIFlowNoticeHelpers";
 import {
   getEmptyMessageNoticeText,
-  getXssSanitizationNoticeText,
 } from "./chatAIFlowNoticeMessageHelpers";
 import {
   buildPendingPlanCombinedRequest,
@@ -56,7 +55,7 @@ export function useChatAIFlow({
   messages,
   projectFiles,
   addChatMessage,
-  updateProjectFiles,
+  applyChatProjectChange,
   autoFixRequest,
   clearAutoFixRequest,
   hardScrollToBottom,
@@ -226,8 +225,7 @@ export function useChatAIFlow({
     pendingChange,
     activeProjectId: projectId,
     safe,
-    projectFilesRef,
-    updateProjectFiles,
+    applyChatProjectChange,
     addChatMessage,
     hardScrollToBottom,
     setShowConfirmModal,
@@ -385,12 +383,6 @@ export function useChatAIFlow({
       }
 
       addChatMessage(buildUserMessage(sanitizedUserContent || sanitizedAiContent));
-
-      if (validation.hadXSS) {
-        addChatMessage(
-          buildSystemMessage(getXssSanitizationNoticeText(), { validatorWarning: true }),
-        );
-      }
 
       const currentPlan = pendingPlanRef.current;
       if (currentPlan) {

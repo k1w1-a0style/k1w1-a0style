@@ -70,23 +70,21 @@ export async function runOrchestratorWithHardTimeout(
 
 export const prepareValidatedChatInput = (
   input: string,
-): { valid: boolean; error?: string; sanitized: string; hadXSS: boolean } => {
+): { valid: boolean; error?: string; sanitized: string } => {
   const validation = validateChatInput(input);
   if (!validation.valid) {
     return {
       valid: false,
       error: validation.error,
       sanitized: "",
-      hadXSS: Boolean(validation.hadXSS),
     };
   }
 
-  const sanitized = String(validation.sanitized ?? input).trim();
+  const sanitized = validation.text ?? input;
   return {
     valid: sanitized.length > 0,
     error: sanitized.length > 0 ? undefined : "Nachricht ist leer",
     sanitized,
-    hadXSS: Boolean(validation.hadXSS),
   };
 };
 

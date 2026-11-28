@@ -1,6 +1,7 @@
+import type { ReplaceProjectFiles } from "../../../contexts/projectContext/projectContext.contracts";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 
-import type { ProjectData, ProjectFile } from "../../../shared/types/project";
+import type { ProjectData } from "../../../shared/types/project";
 import type { PreflightCheckResult, PreflightPatch } from "../../../lib/diagnostics/preflightTypes";
 import type { FixHistoryEntry } from "../types";
 
@@ -11,7 +12,7 @@ export interface UseDiagnosticFixRunnerOptions {
   mountedRef: MutableRefObject<boolean>;
   linkedRepo: string;
   linkedBranch?: string;
-  replaceProjectFiles: (files: ProjectFile[]) => Promise<void>;
+  replaceProjectFiles: ReplaceProjectFiles;
   syncFixesToGitHub: boolean;
   rerunAfterFix: boolean;
   autoFixIncludeWarn: boolean;

@@ -1,7 +1,7 @@
-import { useCallback } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { Alert } from "react-native";
-import type { Dispatch, MutableRefObject, SetStateAction } from "react";
-import { rebasePendingChangeOnLatest } from "../../lib/chatFlowStateGuards";
+import type { Dispatch, SetStateAction } from "react";
+import type { ApplyChatProjectChange } from "../../contexts/projectContext/projectContext.contracts";
 import { buildChangeConfirmationText } from "../chatChangeSummary";
 import {
   buildAssistantMessage,
@@ -9,14 +9,12 @@ import {
 } from "../chatAIFlowChatMessageFactory";
 import type { PendingChange } from "./chatAIFlow.contracts";
 import type { ChatMessage } from "../../shared/types/chat";
-import type { ProjectFile } from "../../shared/types/project";
 
 export type UseChatAIChangeLifecycleArgs = {
   pendingChange: PendingChange | null;
   activeProjectId: string | null;
   safe: <T>(fn: () => T) => T | undefined;
-  projectFilesRef: MutableRefObject<ProjectFile[]>;
-  updateProjectFiles: (files: ProjectFile[]) => Promise<void>;
+  applyChatProjectChange: ApplyChatProjectChange;
   addChatMessage: (message: ChatMessage) => void;
   hardScrollToBottom: (animated: boolean) => void;
   setShowConfirmModal: (value: boolean) => void;
@@ -27,13 +25,21 @@ export const useChatAIChangeLifecycle = ({
   pendingChange,
   activeProjectId,
   safe,
-  projectFilesRef,
-  updateProjectFiles,
+  applyChatProjectChange,
   addChatMessage,
   hardScrollToBottom,
   setShowConfirmModal,
   setPendingChange,
 }: UseChatAIChangeLifecycleArgs) => {
+  const activeProjectRef = useRef(activeProjectId);
+  const latestPendingRef = useRef(pendingChange);
+  const scrollFrameRef = useRef<number | null>(null);
+  activeProjectRef.current = activeProjectId;
+  latestPendingRef.current = pendingChange;
+  useEffect(() => () => {
+    if (scrollFrameRef.current !== null) cancelAnimationFrame(scrollFrameRef.current);
+  }, []);
+
   const applyChanges = useCallback(async () => {
     if (!pendingChange) return false;
     if (
@@ -54,12 +60,12 @@ export const useChatAIChangeLifecycle = ({
     safe(() => setShowConfirmModal(false));
 
     try {
-      const { applyResult, driftDetected } = rebasePendingChangeOnLatest(
-        projectFilesRef.current,
+      const { applyResult, driftDetected } = await applyChatProjectChange(
+        activeProjectId,
         pendingChange,
       );
 
-      await updateProjectFiles(applyResult.files);
+      if (activeProjectRef.current !== activeProjectId || !safe(() => true)) return false;
 
       if (driftDetected) {
         addChatMessage(
@@ -87,9 +93,14 @@ export const useChatAIChangeLifecycle = ({
         }),
       );
 
-      requestAnimationFrame(() => hardScrollToBottom(true));
+      if (scrollFrameRef.current !== null) cancelAnimationFrame(scrollFrameRef.current);
+      scrollFrameRef.current = requestAnimationFrame(() => {
+        scrollFrameRef.current = null;
+        hardScrollToBottom(true);
+      });
       return true;
     } catch (e: unknown) {
+      if (activeProjectRef.current !== activeProjectId || !safe(() => true)) return false;
       const error = e instanceof Error ? e : new Error(String(e));
       Alert.alert(
         "Fehler beim Anwenden",
@@ -103,18 +114,17 @@ export const useChatAIChangeLifecycle = ({
       );
       return false;
     } finally {
-      safe(() => setPendingChange(null));
+      if (latestPendingRef.current === pendingChange) safe(() => setPendingChange(null));
     }
   }, [
     addChatMessage,
     activeProjectId,
     hardScrollToBottom,
     pendingChange,
-    projectFilesRef,
     safe,
     setPendingChange,
     setShowConfirmModal,
-    updateProjectFiles,
+    applyChatProjectChange,
   ]);
 
   const rejectChanges = useCallback(() => {

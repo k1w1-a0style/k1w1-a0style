@@ -39,10 +39,11 @@ describe("fixRunnerLocalMutationExecutor", () => {
         {
           label: "x",
           at: Date.now(),
-          snapshot: [{ path: "app.json", content: "{}" }],
-          createdPaths: [],
+          projectId: "p1",
+          changes: [{ path: "app.json", previous: "{}", applied: "new" }],
         },
       ],
+      projectId: "p1",
       currentFiles: [{ path: "app.json", content: "new" }],
       replaceProjectFiles,
     });
@@ -51,12 +52,12 @@ describe("fixRunnerLocalMutationExecutor", () => {
     expect(result.failedMessage).toBe("kaputt");
   });
 
-  test("applyPatchLocally applies delete + upsert in one atomic commit", async () => {
+  test("applyPatchLocally rejects contradictory delete and upsert", async () => {
     const projectRef = makeProjectRef([
       { path: "app.json", content: '{"expo":{"name":"old"}}' },
     ]);
     const replaceProjectFiles = jest.fn(async () => undefined);
-    await applyPatchLocally({
+    await expect(applyPatchLocally({
         label: "atomic",
         patch: makePreflightPatch({
           delete: ["app.json"],
@@ -64,10 +65,9 @@ describe("fixRunnerLocalMutationExecutor", () => {
         }),
         projectRef,
         replaceProjectFiles,
-    });
+    })).rejects.toThrow(/Widersprüchliche Patch-Operationen/);
 
-    expect(replaceProjectFiles).toHaveBeenCalledTimes(1);
-    expect(replaceProjectFiles).toHaveBeenCalledWith([]);
+    expect(replaceProjectFiles).not.toHaveBeenCalled();
   });
 
   test("applyPatchLocally reports failed without partial mutation when atomic commit fails", async () => {
@@ -87,4 +87,34 @@ describe("fixRunnerLocalMutationExecutor", () => {
       partial: false,
     });
   });
+});
+
+test("undo all does not commit even one reversal if a later undo conflicts", async () => {
+  const replaceProjectFiles = jest.fn();
+  const currentFiles = [
+    { path: "app.json", content: "newest editor change" },
+    { path: "eas.json", content: "latest fix" },
+  ];
+  const result = await undoHistoryEntries({
+    entries: [
+      {
+        label: "latest",
+        at: 2,
+        projectId: "p1",
+        changes: [{ path: "eas.json", previous: "before", applied: "latest fix" }],
+      },
+      {
+        label: "older",
+        at: 1,
+        projectId: "p1",
+        changes: [{ path: "app.json", previous: "before", applied: "older fix" }],
+      },
+    ],
+    projectId: "p1",
+    currentFiles,
+    replaceProjectFiles,
+  });
+
+  expect(result).toEqual({ undone: 0, nextFiles: currentFiles, failedMessage: expect.stringMatching(/Dateikonflikt/) });
+  expect(replaceProjectFiles).not.toHaveBeenCalled();
 });

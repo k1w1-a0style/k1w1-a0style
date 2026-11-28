@@ -1,11 +1,10 @@
 import type { BuildStatus } from "../shared/types/build";
 import type { ChatMessage } from "../shared/types/chat";
-import type { FileCommandResult } from "./projectContext/projectContext.contracts";
+import type { ApplyChatProjectChange, FileCommandResult, ReplaceProjectFiles, UpdateProjectFiles } from "./projectContext/projectContext.contracts";
 import type {
   AutoFixRequest,
   LastPreviewMeta,
   ProjectData,
-  ProjectFile,
   TemplateId,
   PreferredPreviewMode,
 } from "../shared/types/project";
@@ -16,8 +15,9 @@ export interface ProjectContextProps {
   isRecoveryMode?: boolean;
   recoveryModeReason?: string | null;
 
-  updateProjectFiles: (files: ProjectFile[], newName?: string) => Promise<void>;
-  replaceProjectFiles?: (files: ProjectFile[]) => Promise<void>;
+  updateProjectFiles: UpdateProjectFiles;
+  replaceProjectFiles: ReplaceProjectFiles;
+  applyChatProjectChange: ApplyChatProjectChange;
   createFile: (path: string, content: string) => Promise<FileCommandResult>;
   deleteFile: (path: string) => Promise<FileCommandResult>;
   deleteFiles?: (paths: string[]) => Promise<FileCommandResult>;
@@ -95,7 +95,11 @@ export interface ProjectContextProps {
   }>;
 
   /** Link repo+branch with project (persistent) */
-  setLinkedRepo: (repo: string | null, branch?: string | null) => Promise<void>;
+  setLinkedRepo: (
+    repo: string | null,
+    branch?: string | null,
+    options?: { durable?: boolean; expectedProjectId?: string; skipIfProjectChanged?: boolean },
+  ) => Promise<void>;
   setPreferredBuildProfile?: (
     profile: "development" | "preview" | "production",
   ) => Promise<void>;

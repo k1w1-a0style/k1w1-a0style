@@ -193,7 +193,8 @@ export const useFileEditor = (): UseFileEditorReturn => {
   }, [editingContent, selectedFile, viewMode]);
 
   const saveSelectedFile = useCallback(async (): Promise<boolean> => {
-    if (!selectedFile) return false;
+    if (!selectedFile || !projectData) return false;
+    const projectId = projectData.id;
 
     try {
       const liveFile = (projectData?.files ?? []).find((file) => file.path === selectedFile.path);
@@ -278,9 +279,15 @@ export const useFileEditor = (): UseFileEditorReturn => {
           if (choice !== "save") return false;
         }
       }
-      await updateProjectFiles([
-        { path: selectedFile.path, content: editingContent },
-      ]);
+      await updateProjectFiles(
+        [{ path: selectedFile.path, content: editingContent }],
+        undefined,
+        (current) => {
+          if (current.id !== projectId) return false;
+          const currentFile = current.files.find(({ path }) => path === selectedFile.path);
+          return currentFile?.content === liveFile?.content;
+        },
+      );
       setExternalMutationState("clean");
       setSelectedFile((prev) =>
         prev ? { ...prev, content: editingContent } : null,
@@ -288,11 +295,11 @@ export const useFileEditor = (): UseFileEditorReturn => {
 
       Alert.alert("✅ Gespeichert", selectedFile.path);
       return true;
-    } catch {
-      Alert.alert("Fehler", "Datei konnte nicht gespeichert werden.");
+    } catch (error) {
+      Alert.alert("Datei konnte nicht gespeichert werden", error instanceof Error ? error.message : undefined);
       return false;
     }
-  }, [editingContent, projectData?.files, selectedFile, updateProjectFiles]);
+  }, [editingContent, projectData, selectedFile, updateProjectFiles]);
 
   const handleSaveFile = useCallback(() => {
     void saveSelectedFile();

@@ -151,7 +151,7 @@ describe('Validators', () => {
     it('sollte normale Nachricht akzeptieren', () => {
       const result = validateChatInput('Erstelle eine Button-Komponente');
       expect(result.valid).toBe(true);
-      expect(result.sanitized).toBeDefined();
+      expect(result.text).toBe("Erstelle eine Button-Komponente");
     });
 
     it('sollte leere Nachricht ablehnen', () => {
@@ -160,12 +160,9 @@ describe('Validators', () => {
       expect(result.error || '').toMatch(/leer/i);
     });
 
-    it('sollte XSS sanitisieren und hadXSS markieren', () => {
-      const result = validateChatInput('<script>alert("XSS")</script>');
-      expect(result.valid).toBe(true);
-      expect(result.hadXSS).toBe(true);
-      expect(result.sanitized).toBeDefined();
-      expect(result.sanitized).not.toContain('<script');
+    it('erhält gültigen HTML- und JavaScript-Quellcode bytegetreu', () => {
+      const code = '  <script>const version = "v1";</script>\n';
+      expect(validateChatInput(code)).toEqual({ valid: true, text: code });
     });
   });
 
@@ -292,7 +289,7 @@ describe('Validators', () => {
       expect(ChatInputSchema.safeParse('<script>alert()</script>').success).toBe(true);
       const ci = validateChatInput('<script>alert()</script>');
       expect(ci.valid).toBe(true);
-      expect(ci.hadXSS).toBe(true);
+      expect(ci.text).toBe("<script>alert()</script>");
     });
   });
 });

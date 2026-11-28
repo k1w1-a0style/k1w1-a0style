@@ -10,7 +10,7 @@ describe("patch engine idempotency", () => {
     ];
 
     const patch: PreflightPatch = {
-      delete: ["README.md"],
+      delete: ["missing.md"],
       upsert: [{ path: "README.md", content: "updated" }],
       jsonMerge: [
         {

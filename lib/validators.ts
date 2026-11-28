@@ -184,31 +184,13 @@ export const validateGitHubRepo = (
   return { valid: true, owner: m[1], name: m[2] };
 };
 
-const XSS_DANGEROUS = /(script\b|iframe\b|on\w+\s*=|javascript:|data:text\/html)/i;
-export const sanitizeChat = (input: string) => {
-  // Keep harmless tags, but neutralize dangerous patterns
-  let out = input;
-  // remove script/iframe tags content
-  out = out.replace(/<\s*script[^>]*>[\s\S]*?<\s*\/\s*script\s*>/gi, '');
-  out = out.replace(/<\s*iframe[^>]*>[\s\S]*?<\s*\/\s*iframe\s*>/gi, '');
-  // remove event handlers: onclick="..."
-  out = out.replace(/\son\w+\s*=\s*(['"]).*?\1/gi, '');
-  // neutralize javascript: URLs
-  out = out.replace(/javascript:/gi, '');
-  return out;
-};
-
 export const validateChatInput = (
-  input: string
-): { valid: boolean; error?: string; sanitized?: string; hadXSS?: boolean } => {
+  input: string,
+): { valid: boolean; error?: string; text?: string } => {
   const raw = typeof input === 'string' ? input : String(input ?? '');
   if (raw.trim().length === 0) return { valid: false, error: 'Nachricht ist leer' };
   if (raw.length > 10000) return { valid: false, error: 'Nachricht ist zu lang' };
-
-  const hadXSS = XSS_DANGEROUS.test(raw);
-  const sanitized = (hadXSS ? sanitizeChat(raw) : raw).trim();
-
-  return { valid: true, sanitized, hadXSS };
+  return { valid: true, text: raw };
 };
 
 export type ZipFileEntry = { path: string; content: string };

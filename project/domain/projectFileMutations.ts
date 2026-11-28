@@ -3,7 +3,7 @@
 // Extracted from contexts/ProjectContext.tsx (PR-5) to keep the context slimmer.
 
 import type { ProjectData, ProjectFile } from '../../shared/types/project';
-import { validateFilePath } from '../../lib/validators';
+import { normalizePath, validateFilePath } from '../../lib/validators';
 
 const canKeepProjectFile = (file: ProjectFile): boolean => {
   const path = String(file?.path ?? '').trim();
@@ -17,13 +17,14 @@ export const mergeProjectFiles = (
   const fileMap = new Map<string, ProjectFile>();
 
   for (const f of existing) {
-    if (!canKeepProjectFile(f)) continue;
-    fileMap.set(f.path, f);
+    const path = normalizePath(f.path);
+    if (fileMap.has(path)) throw new Error(`Mehrdeutiger Projektpfad: ${path}.`);
+    fileMap.set(path, f);
   }
 
   for (const f of updates) {
     if (!canKeepProjectFile(f)) continue;
-    fileMap.set(f.path, f);
+    fileMap.set(normalizePath(f.path), f);
   }
 
   return Array.from(fileMap.values());
@@ -40,3 +41,12 @@ export const applyProjectFileUpdates = (
     name: newName || prev.name,
   };
 };
+
+export function findFileOperationCollision(rawPaths: readonly string[]): string | undefined {
+  const seen = new Set<string>();
+  for (const rawPath of rawPaths) {
+    const path = normalizePath(rawPath);
+    if (seen.has(path)) return path;
+    seen.add(path);
+  }
+}

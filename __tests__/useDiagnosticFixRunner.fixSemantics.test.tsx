@@ -102,7 +102,6 @@ describe("useDiagnosticFixRunner fix semantics", () => {
       title: "Partial patch",
       fix: {
         patch: makePreflightPatch({
-          delete: ["app.json"],
           upsert: [{ path: "app.json", content: '{"expo":{"name":"changed"}}' }],
         }),
       },

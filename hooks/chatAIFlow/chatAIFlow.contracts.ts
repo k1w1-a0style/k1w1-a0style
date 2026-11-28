@@ -3,6 +3,7 @@ import type { OrchestratorResult } from "../../lib/orchestrator";
 import type { ChangePreview } from "../../lib/changePreview";
 import type { ChatMessage } from "../../shared/types/chat";
 import type { ProjectFile } from "../../shared/types/project";
+import type { ApplyChatProjectChange } from "../../contexts/projectContext/projectContext.contracts";
 
 export function extractRawOrchestratorResult(
   res: ExtendedOrchestratorResult,
@@ -29,6 +30,7 @@ export type PendingChange = {
   proposedDeletePaths?: string[];
   proposedRenames?: Array<{ from: string; to: string }>;
   baseProjectDigest?: string;
+  baseFileContents?: ReadonlyMap<string, string | undefined>;
   summary: string;
   created: string[];
   updated: string[];
@@ -68,7 +70,7 @@ export type UseChatAIFlowArgs = {
   messages: ChatMessage[];
   projectFiles: ProjectFile[];
   addChatMessage: (m: ChatMessage) => void;
-  updateProjectFiles: (files: ProjectFile[]) => Promise<void>;
+  applyChatProjectChange: ApplyChatProjectChange;
   autoFixRequest: { message: string } | null;
   clearAutoFixRequest: () => void;
 

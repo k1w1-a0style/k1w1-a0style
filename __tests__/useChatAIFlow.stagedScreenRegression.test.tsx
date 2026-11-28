@@ -39,13 +39,15 @@ const makePendingChange = (content: string) => ({
 
 type HookRuntime = {
   addChatMessage: jest.Mock;
-  updateProjectFiles: jest.Mock;
+  applyChatProjectChange: jest.Mock;
   setShowConfirmModal: jest.Mock;
 };
 
 const renderFlow = ({ projectId = "p1" }: { projectId?: string } = {}) => {
   const addChatMessage = jest.fn();
-  const updateProjectFiles = jest.fn().mockResolvedValue(undefined);
+  const applyChatProjectChange = jest.fn().mockResolvedValue({
+        applyResult: { files: [], created: ["App.tsx"], updated: [], skipped: [] }, driftDetected: false,
+      });
   const setShowConfirmModal = jest.fn();
   const hook = renderHook<ReturnType<typeof useChatAIFlow>, { pid: string }>(
     ({ pid }: { pid: string }) =>
@@ -55,7 +57,7 @@ const renderFlow = ({ projectId = "p1" }: { projectId?: string } = {}) => {
         messages: [],
         projectFiles: [{ path: "App.tsx", content: "export default function App(){return null;}" }],
         addChatMessage,
-        updateProjectFiles,
+        applyChatProjectChange,
         autoFixRequest: null,
         clearAutoFixRequest: jest.fn(),
         hardScrollToBottom: jest.fn(),
@@ -71,7 +73,7 @@ const renderFlow = ({ projectId = "p1" }: { projectId?: string } = {}) => {
   return {
     ...hook,
     addChatMessage,
-    updateProjectFiles,
+    applyChatProjectChange,
     setShowConfirmModal,
   } satisfies HookRuntime & typeof hook;
 };
@@ -170,7 +172,7 @@ describe("useChatAIFlow staged screen-near regressions", () => {
       await flow.result.current.applyChanges();
     });
 
-    expect(flow.updateProjectFiles).toHaveBeenCalled();
+    expect(flow.applyChatProjectChange).toHaveBeenCalled();
     expect(flow.setShowConfirmModal).toHaveBeenCalledWith(false);
     expect(flow.result.current.pendingPlan?.stagedNextBlockIndex).toBe(2);
     expect(flow.result.current.pendingChange).toBeNull();
@@ -243,7 +245,7 @@ describe("useChatAIFlow staged screen-near regressions", () => {
       await Promise.resolve();
     });
 
-    expect(flow.updateProjectFiles).toHaveBeenCalled();
+    expect(flow.applyChatProjectChange).toHaveBeenCalled();
     expect(block2Attempts).toBe(1);
     expect(pendingBlock2Resolver).not.toBeNull();
 

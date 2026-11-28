@@ -10,6 +10,7 @@ import type {
   ProjectFile,
   TemplateId,
 } from "../../shared/types/project";
+import type { PendingChangeLike, rebasePendingChangeOnLatest } from "../../lib/chatFlowStateGuards";
 import type { CurrentBuildState } from "../projectContextStateHelpers";
 
 export type ProjectDataUpdater = (prev: ProjectData) => ProjectData;
@@ -59,9 +60,28 @@ export type FileCommandResult = {
   reason?: string;
 };
 
+export type ProjectFileMutationGuard = (current: ProjectData) => boolean;
+
+export type UpdateProjectFiles = (
+  files: ProjectFile[],
+  newName?: string,
+  guard?: ProjectFileMutationGuard,
+) => Promise<void>;
+
+export type ReplaceProjectFiles = (
+  files: ProjectFile[],
+  guard?: ProjectFileMutationGuard,
+) => Promise<void>;
+
+export type ApplyChatProjectChange = (
+  projectId: string | null,
+  pending: PendingChangeLike,
+) => Promise<ReturnType<typeof rebasePendingChangeOnLatest>>;
+
 export type ProjectFileCommandsState = {
-  updateProjectFiles: (files: ProjectFile[], newName?: string) => Promise<void>;
-  replaceProjectFiles: (files: ProjectFile[]) => Promise<void>;
+  updateProjectFiles: UpdateProjectFiles;
+  replaceProjectFiles: ReplaceProjectFiles;
+  applyChatProjectChange: ApplyChatProjectChange;
   createFile: (path: string, content: string) => Promise<FileCommandResult>;
   deleteFile: (path: string) => Promise<FileCommandResult>;
   deleteFiles: (paths: string[]) => Promise<FileCommandResult>;
@@ -69,7 +89,11 @@ export type ProjectFileCommandsState = {
   setProjectName: (name: string) => Promise<void>;
   setPackageName: (name: string) => Promise<void>;
   setTemplateId: (templateId: TemplateId) => Promise<void>;
-  setLinkedRepo: (repo: string | null, branch?: string | null) => Promise<void>;
+  setLinkedRepo: (
+    repo: string | null,
+    branch?: string | null,
+    options?: { durable?: boolean; expectedProjectId?: string; skipIfProjectChanged?: boolean },
+  ) => Promise<void>;
   setPreferredBuildProfile: (profile: "development" | "preview" | "production") => Promise<void>;
   setPreferredPreviewMode: (mode: PreferredPreviewMode) => Promise<void>;
   setAdvancedTemplatePickerEnabled: (enabled: boolean) => Promise<void>;

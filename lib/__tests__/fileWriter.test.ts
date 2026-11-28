@@ -345,6 +345,21 @@ describe('FileWriter', () => {
       expect((result.errors ?? []).join(' ')).toMatch(/Ownership block|kritisch/i);
     });
 
+    it('blocks the whole batch when a requested mutation is not allowed', () => {
+      const existing = [
+        { path: "app.json", content: "{}" },
+        { path: "README.md", content: "before" },
+      ];
+
+      const result = applyFileOpsToProject(existing, [{ path: "README.md", content: "after" }], {
+        deletePaths: ["app.json"],
+      });
+
+      expect(result.blocked).toBe(true);
+      expect(result.files).toEqual(existing);
+      expect(result.updated).toEqual([]);
+    });
+
     it('keeps source file when rename target already exists', () => {
       const existing: ProjectFile[] = [
         { path: 'src/source.ts', content: 'source-content' },

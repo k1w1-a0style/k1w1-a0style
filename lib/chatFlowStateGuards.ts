@@ -4,6 +4,7 @@
 import type { ApplyFilesResult } from "./fileWriter";
 import { applyFileOpsToProject } from "./fileWriter";
 import type { ProjectFile } from "../shared/types/project";
+import { normalizePath } from "./validators";
 
 export type PendingChangeLike = {
   files: ProjectFile[];
@@ -11,6 +12,7 @@ export type PendingChangeLike = {
   proposedDeletePaths?: string[];
   proposedRenames?: Array<{ from: string; to: string }>;
   baseProjectDigest?: string;
+  baseFileContents?: ReadonlyMap<string, string | undefined>;
 };
 
 function hashStringRuntimeSafe(value: string): string {
@@ -38,6 +40,19 @@ export function buildProjectStateDigest(files: ProjectFile[]): string {
   return hashStringRuntimeSafe(material);
 }
 
+export function captureProposalBase(
+  files: ProjectFile[],
+  pending: PendingChangeLike,
+): ReadonlyMap<string, string | undefined> {
+  const existing = new Map(files.map(({ path, content }) => [normalizePath(path), content]));
+  const touched = [
+    ...(pending.proposedFiles ?? pending.files).map(({ path }) => path),
+    ...(pending.proposedDeletePaths ?? []),
+    ...(pending.proposedRenames ?? []).flatMap(({ from, to }) => [from, to]),
+  ];
+  return new Map(touched.map((path) => normalizePath(path)).map((path) => [path, existing.get(path)]));
+}
+
 export function rebasePendingChangeOnLatest(
   latestFiles: ProjectFile[],
   pending: PendingChangeLike,
@@ -45,6 +60,20 @@ export function rebasePendingChangeOnLatest(
   applyResult: ApplyFilesResult;
   driftDetected: boolean;
 } {
+  const driftDetected = Boolean(
+    pending.baseProjectDigest && pending.baseProjectDigest !== buildProjectStateDigest(latestFiles),
+  );
+  if (pending.baseFileContents) {
+    const actual = captureProposalBase(latestFiles, pending);
+    const conflicts = [...actual]
+      .filter(([path, value]) => !pending.baseFileContents?.has(path) || pending.baseFileContents.get(path) !== value)
+      .map(([path]) => path);
+    if (conflicts.length) {
+      throw new Error(`Dateikonflikt seit dem KI-Vorschlag: ${conflicts.join(", ")}. Bitte Vorschlag neu erstellen.`);
+    }
+  } else if (driftDetected) {
+    throw new Error("Projektstand des KI-Vorschlags ist veraltet. Bitte Vorschlag neu erstellen.");
+  }
   const incoming = Array.isArray(pending.proposedFiles)
     ? pending.proposedFiles
     : pending.files;
@@ -52,10 +81,5 @@ export function rebasePendingChangeOnLatest(
     deletePaths: pending.proposedDeletePaths ?? [],
     renames: pending.proposedRenames ?? [],
   });
-  const latestDigest = buildProjectStateDigest(latestFiles);
-
-  return {
-    applyResult,
-    driftDetected: Boolean(pending.baseProjectDigest && pending.baseProjectDigest !== latestDigest),
-  };
+  return { applyResult, driftDetected };
 }

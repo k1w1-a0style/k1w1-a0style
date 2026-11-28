@@ -37,7 +37,7 @@ export default function DiagnosticScreen() {
   const navigation = useNavigation<NavigationProp<ParamListBase>>();
   const route = useRoute<DiagnosticRoute>();
   const autoRunDoneRef = useRef(false);
-  const { projectData, updateProjectFiles, replaceProjectFiles, setPreferredBuildProfile } =
+  const { projectData, replaceProjectFiles, setPreferredBuildProfile } =
     useProject();
 
   const linkedRepo = projectData?.linkedRepo ? String(projectData.linkedRepo) : "";
@@ -93,7 +93,7 @@ export default function DiagnosticScreen() {
     linkedRepo,
     linkedBranch,
     setPreferredBuildProfile,
-    replaceProjectFiles: replaceProjectFiles ?? updateProjectFiles,
+    replaceProjectFiles,
   });
 
   const onDebug = () => {

@@ -57,7 +57,9 @@ describe("useChatAIFlow project scoping", () => {
           messages: baseMessages,
           projectFiles: baseFiles,
           addChatMessage,
-          updateProjectFiles: jest.fn().mockResolvedValue(undefined),
+          applyChatProjectChange: jest.fn().mockResolvedValue({
+        applyResult: { files: [], created: ["App.tsx"], updated: [], skipped: [] }, driftDetected: false,
+      }),
           autoFixRequest: null,
           clearAutoFixRequest: jest.fn(),
           hardScrollToBottom: jest.fn(),
@@ -96,7 +98,9 @@ describe("useChatAIFlow project scoping", () => {
         messages: baseMessages,
         projectFiles: baseFiles,
         addChatMessage,
-        updateProjectFiles: jest.fn().mockResolvedValue(undefined),
+        applyChatProjectChange: jest.fn().mockResolvedValue({
+        applyResult: { files: [], created: ["App.tsx"], updated: [], skipped: [] }, driftDetected: false,
+      }),
         autoFixRequest: null,
         clearAutoFixRequest: jest.fn(),
         hardScrollToBottom: jest.fn(),
@@ -137,7 +141,9 @@ describe("useChatAIFlow project scoping", () => {
         messages: baseMessages,
         projectFiles: baseFiles,
         addChatMessage: jest.fn(),
-        updateProjectFiles: jest.fn().mockResolvedValue(undefined),
+        applyChatProjectChange: jest.fn().mockResolvedValue({
+        applyResult: { files: [], created: ["App.tsx"], updated: [], skipped: [] }, driftDetected: false,
+      }),
         autoFixRequest: null,
         clearAutoFixRequest: jest.fn(),
         hardScrollToBottom: jest.fn(),
@@ -202,7 +208,9 @@ describe("useChatAIFlow project scoping", () => {
           messages: baseMessages,
           projectFiles: baseFiles,
           addChatMessage: jest.fn(),
-          updateProjectFiles: jest.fn().mockResolvedValue(undefined),
+          applyChatProjectChange: jest.fn().mockResolvedValue({
+        applyResult: { files: [], created: ["App.tsx"], updated: [], skipped: [] }, driftDetected: false,
+      }),
           autoFixRequest: null,
           clearAutoFixRequest: jest.fn(),
           hardScrollToBottom: jest.fn(),
@@ -259,7 +267,9 @@ describe("useChatAIFlow project scoping", () => {
           messages: baseMessages,
           projectFiles: baseFiles,
           addChatMessage,
-          updateProjectFiles: jest.fn().mockResolvedValue(undefined),
+          applyChatProjectChange: jest.fn().mockResolvedValue({
+        applyResult: { files: [], created: ["App.tsx"], updated: [], skipped: [] }, driftDetected: false,
+      }),
           autoFixRequest: null,
           clearAutoFixRequest: jest.fn(),
           hardScrollToBottom: jest.fn(),
@@ -308,16 +318,16 @@ describe("useChatAIFlow project scoping", () => {
     const setPendingChange = jest.fn();
     const setShowConfirmModal = jest.fn();
     const addChatMessage = jest.fn();
-    const updateProjectFiles = jest.fn().mockResolvedValue(undefined);
-    const projectFilesRef = { current: baseFiles };
+    const applyChatProjectChange = jest.fn().mockResolvedValue({
+        applyResult: { files: [], created: ["App.tsx"], updated: [], skipped: [] }, driftDetected: false,
+      });
 
     const { result } = renderHook(() =>
       useChatAIChangeLifecycle({
         pendingChange,
         activeProjectId: "project-b",
         safe: (fn) => fn(),
-        projectFilesRef,
-        updateProjectFiles,
+        applyChatProjectChange,
         addChatMessage,
         hardScrollToBottom: jest.fn(),
         setShowConfirmModal,
@@ -331,7 +341,7 @@ describe("useChatAIFlow project scoping", () => {
     });
 
     expect(applyResult).toBe(false);
-    expect(updateProjectFiles).not.toHaveBeenCalled();
+    expect(applyChatProjectChange).not.toHaveBeenCalled();
     expect(setShowConfirmModal).toHaveBeenCalledWith(false);
     expect(setPendingChange).toHaveBeenCalledWith(null);
     expect(addChatMessage).toHaveBeenCalledWith(

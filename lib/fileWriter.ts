@@ -3,6 +3,7 @@
 
 import { isBlockedRawPath, validateFileContent, validateFilePath, normalizePath } from './validators';
 
+import { findFileOperationCollision } from "../project/domain/projectFileMutations";
 import type { ProjectFile } from '../shared/types/project';
 
 /**
@@ -29,6 +30,7 @@ export type ApplyFilesResult = {
   deleted?: string[];
   renamed?: Array<{ from: string; to: string }>;
   errors?: string[];
+  blocked?: boolean;
 };
 
 export type FileMutationOps = {
@@ -46,11 +48,12 @@ export function applyFilesToProject(existing: ProjectFile[], incoming: ProjectFi
   const updated: string[] = [];
   const skipped: string[] = [];
   const errors: string[] = [];
+  let blocked = false;
 
   const existingMap = new Map<string, ProjectFile>();
   for (const f of existing ?? []) {
     const p = normalizePath(f.path);
-    existingMap.set(p, { path: p, content: f.content ?? '' });
+    existingMap.set(p, f);
   }
 
   const resultMap = new Map(existingMap);
@@ -65,6 +68,7 @@ export function applyFilesToProject(existing: ProjectFile[], incoming: ProjectFi
     // Validate path
     const pathRes = validateFilePath(rawPath);
     if (!pathRes.valid || !pathRes.normalized) {
+      blocked = true;
       skipped.push(p || rawPath || '(leer)');
       errors.push(`Ungültiger Pfad: ${rawPath}`);
       continue;
@@ -73,6 +77,7 @@ export function applyFilesToProject(existing: ProjectFile[], incoming: ProjectFi
 
     const ownershipDecision = canActorModifyPath("chat", path);
     if (!ownershipDecision.allowed) {
+      blocked = true;
       skipped.push(path);
       errors.push(ownershipDecision.reason ?? `Ownership block: ${path}`);
       continue;
@@ -81,6 +86,7 @@ export function applyFilesToProject(existing: ProjectFile[], incoming: ProjectFi
     // Validate content
     const contentRes = validateFileContent(rawContent);
     if (!contentRes.valid) {
+      blocked = true;
       skipped.push(path);
       errors.push(`Ungültiger Content: ${path} (${contentRes.error})`);
       continue;
@@ -91,6 +97,10 @@ export function applyFilesToProject(existing: ProjectFile[], incoming: ProjectFi
     // Protect overwrites
     if (already && PROTECTED_FROM_OVERWRITE.has(path)) {
       skipped.push(path);
+      if (already.content !== rawContent) {
+        blocked = true;
+        errors.push(`Geschützte Datei darf nicht überschrieben werden: ${path}.`);
+      }
       continue;
     }
 
@@ -132,6 +142,7 @@ export function applyFilesToProject(existing: ProjectFile[], incoming: ProjectFi
     updated,
     skipped,
     errors: errors.length ? errors : undefined,
+    blocked,
   };
 }
 
@@ -142,6 +153,19 @@ export function applyFileOpsToProject(
 ): ApplyFilesResult {
   const skipped: string[] = [];
   const errors: string[] = [];
+  const rawPaths = [
+    ...(incoming ?? []).map((file) => file?.path),
+    ...(ops?.deletePaths ?? []),
+    ...(ops?.renames ?? []).flatMap(({ from, to }) => [from, to]),
+  ].filter((path) => !isBlockedRawPath(path) && String(path ?? "").trim() !== "");
+  const conflict = findFileOperationCollision(rawPaths) ??
+    findFileOperationCollision((existing ?? []).map(({ path }) => path));
+  if (conflict !== undefined) {
+    return {
+      files: existing, created: [], updated: [], skipped: [conflict], deleted: [], renamed: [], blocked: true,
+      errors: [`Widersprüchliche Dateioperationen oder mehrdeutiger Dateipfad: ${conflict}.`],
+    };
+  }
   const normalizedDeletes: RawNormalizedPath[] = [];
   const seenDeleteKeys = new Set<string>();
   for (const candidate of ops?.deletePaths ?? []) {
@@ -174,15 +198,11 @@ export function applyFileOpsToProject(
         Boolean(entry.from && entry.to && entry.from !== entry.to),
     );
 
-  if (normalizedDeletes.length === 0 && normalizedRenames.length === 0) {
-    return applyFilesToProject(existing, incoming);
-  }
-
   const working = new Map<string, ProjectFile>();
   for (const file of existing ?? []) {
     const path = normalizePath(String(file.path ?? ""));
     if (!path) continue;
-    working.set(path, { path, content: String(file.content ?? "") });
+    working.set(path, file);
   }
 
   const canApplyPathOp = (
@@ -223,21 +243,17 @@ export function applyFileOpsToProject(
   const deleted: string[] = [];
   for (const deleteEntry of normalizedDeletes) {
     const path = deleteEntry.normalized;
+    if (!canApplyPathOp(deleteEntry.raw, path, "delete")) continue;
     if (!working.has(path)) {
       skipped.push(path);
       continue;
     }
-    if (!canApplyPathOp(deleteEntry.raw, path, "delete")) continue;
     working.delete(path);
     deleted.push(path);
   }
 
   const renamed: Array<{ from: string; to: string }> = [];
   for (const rename of normalizedRenames) {
-    if (!working.has(rename.from)) {
-      skipped.push(rename.from);
-      continue;
-    }
     if (!canApplyPathOp(rename.rawFrom, rename.from, "rename-source")) continue;
     if (!canApplyPathOp(rename.rawTo, rename.to, "rename-target")) continue;
     if (working.has(rename.to)) {
@@ -249,6 +265,7 @@ export function applyFileOpsToProject(
     const source = working.get(rename.from);
     if (!source) {
       skipped.push(rename.from);
+      errors.push(`Rename-Quelle wurde nicht gefunden: ${rename.from}.`);
       continue;
     }
 
@@ -259,14 +276,26 @@ export function applyFileOpsToProject(
   }
 
   const merged = applyFilesToProject(Array.from(working.values()), incoming);
+  const allErrors = [...(merged.errors ?? []), ...errors];
+
+  if (merged.blocked || errors.length) {
+    return {
+      files: existing,
+      created: [],
+      updated: [],
+      deleted: [],
+      renamed: [],
+      skipped: [...rawPaths, ...skipped],
+      errors: allErrors,
+      blocked: true,
+    };
+  }
 
   return {
     ...merged,
     skipped: [...merged.skipped, ...skipped],
-    deleted: [...(merged.deleted ?? []), ...deleted],
-    renamed: [...(merged.renamed ?? []), ...renamed],
-    errors: [...(merged.errors ?? []), ...errors].length
-      ? [...(merged.errors ?? []), ...errors]
-      : undefined,
+    deleted,
+    renamed,
+    errors: allErrors.length ? allErrors : undefined,
   };
 }

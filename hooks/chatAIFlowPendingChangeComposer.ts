@@ -1,7 +1,7 @@
 import type { OrchestratorResult } from "../lib/orchestrator";
 import type { ApplyFilesResult } from "../lib/fileWriter";
 import { applyFileOpsToProject } from "../lib/fileWriter";
-import { buildProjectStateDigest } from "../lib/chatFlowStateGuards";
+import { buildProjectStateDigest, captureProposalBase } from "../lib/chatFlowStateGuards";
 import { buildChangePreviews } from "../lib/changePreview";
 import type { PendingChange } from "./chatAIFlowTypes";
 import { buildAiProposalSummary } from "./chatAIFlowSummaryHelpers";
@@ -91,6 +91,9 @@ export const composePendingChange = ({
       proposedDeletePaths,
       proposedRenames,
       baseProjectDigest,
+      baseFileContents: captureProposalBase(currentProjectFiles, {
+        files: mergeResult.files, proposedFiles, proposedDeletePaths, proposedRenames,
+      }),
       summary: summaryText,
       created: mergeResult.created,
       updated: mergeResult.updated,

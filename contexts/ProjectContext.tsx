@@ -94,6 +94,7 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({
   const {
     updateProjectFiles,
     replaceProjectFiles,
+    applyChatProjectChange,
     createFile,
     deleteFile,
     deleteFiles,
@@ -232,6 +233,7 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({
       currentBuild,
       updateProjectFiles,
       replaceProjectFiles,
+      applyChatProjectChange,
       addChatMessage,
       setChatRetentionLimit,
       clearChatHistory,
@@ -267,6 +269,7 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({
       currentBuild,
       updateProjectFiles,
       replaceProjectFiles,
+      applyChatProjectChange,
       addChatMessage,
       setChatRetentionLimit,
       clearChatHistory,

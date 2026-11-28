@@ -15,66 +15,61 @@ const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const MAX_MERGE_DEPTH = 40;
 const MAX_MERGE_KEYS = 20_000;
 
-type MergeState = { keys: number };
+const MAX_PATCH_TEXT_LENGTH = 1_000_000;
+
+type MergeBudget = { entries: number; textLength: number };
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
-  if (v === null || typeof v !== "object") return false;
-  if (Array.isArray(v)) return false;
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
   const proto = Object.getPrototypeOf(v);
   return proto === Object.prototype || proto === null;
 }
 
-function deepMergeImpl(
-  base: unknown,
-  patch: unknown,
-  depth: number,
-  state: MergeState,
-): unknown {
-  if (depth > MAX_MERGE_DEPTH) {
-    throw new Error(`JSON merge patch zu tief (>${MAX_MERGE_DEPTH})`);
+function accountForText(length: number, budget: MergeBudget): void {
+  budget.textLength += length;
+  if (budget.textLength > MAX_PATCH_TEXT_LENGTH) {
+    throw new Error("JSON merge patch enthält zu viel Text.");
+  }
+}
+
+function clonePatch(value: unknown, depth: number, budget: MergeBudget): unknown {
+  if (depth > MAX_MERGE_DEPTH) throw new Error(`JSON merge patch zu tief (>${MAX_MERGE_DEPTH})`);
+  if (++budget.entries > MAX_MERGE_KEYS) throw new Error(`JSON merge patch zu groß (>${MAX_MERGE_KEYS} Einträge)`);
+
+  if (Array.isArray(value)) {
+    if (value.length > MAX_MERGE_KEYS - budget.entries) throw new Error("JSON merge patch enthält zu viele Array-Einträge.");
+    return Array.from(value, (entry) => clonePatch(entry, depth + 1, budget));
+  }
+  if (isPlainObject(value)) {
+    const result: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      accountForText(key.length, budget);
+      const normalized = clonePatch(entry, depth + 1, budget);
+      if (!FORBIDDEN_KEYS.has(key)) result[key] = normalized;
+    }
+    return result;
   }
 
-  // If patch is not a plain object, patch wins (including arrays, primitives).
+  if (typeof value === "string") accountForText(value.length, budget);
+  if (value === null || typeof value === "string" || typeof value === "boolean" ||
+      (typeof value === "number" && Number.isFinite(value))) {
+    return value;
+  }
+  throw new Error("JSON merge patch enthält einen ungültigen Wert.");
+}
+
+function mergePatch(base: unknown, patch: unknown): unknown {
   if (!isPlainObject(patch)) return patch;
-
   const out: Record<string, unknown> = isPlainObject(base) ? { ...base } : {};
-
-  for (const [key, patchVal] of Object.entries(patch)) {
-    state.keys += 1;
-    if (state.keys > MAX_MERGE_KEYS) {
-      throw new Error(`JSON merge patch zu groß (>${MAX_MERGE_KEYS} keys)`);
-    }
-
-    if (FORBIDDEN_KEYS.has(key)) continue;
-
-    const baseVal = (out as Record<string, unknown>)[key];
-
-    if (patchVal === null) {
-      // In merge-patch semantics, null deletes the key.
-      delete (out as Record<string, unknown>)[key];
-      continue;
-    }
-
-    if (isPlainObject(baseVal) && isPlainObject(patchVal)) {
-      (out as Record<string, unknown>)[key] = deepMergeImpl(
-        baseVal,
-        patchVal,
-        depth + 1,
-        state,
-      );
-      continue;
-    }
-
-    // For arrays / primitives / non-plain objects: patch wins.
-    (out as Record<string, unknown>)[key] = patchVal as unknown;
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === null) delete out[key];
+    else out[key] = mergePatch(Object.prototype.hasOwnProperty.call(out, key) ? out[key] : undefined, value);
   }
-
   return out;
 }
 
-/** Exported helper used by other modules. */
 export function deepMergeSafe(base: unknown, patch: unknown): unknown {
-  return deepMergeImpl(base, patch, 0, { keys: 0 });
+  return mergePatch(base, clonePatch(patch, 0, { entries: 0, textLength: 0 }));
 }
 
 export type JsonMergeResult =

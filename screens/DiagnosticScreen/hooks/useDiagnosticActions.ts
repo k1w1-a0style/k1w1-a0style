@@ -1,3 +1,4 @@
+import type { ReplaceProjectFiles } from "../../../contexts/projectContext/projectContext.contracts";
 import { useCallback, useMemo } from "react";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import type { PreflightCheckResult } from "../../../lib/diagnostics/preflightTypes";
@@ -10,7 +11,7 @@ export function useDiagnosticActions(params: {
   mountedRef: MutableRefObject<boolean>;
   linkedRepo: string;
   linkedBranch?: string;
-  replaceProjectFiles: (files: import("../../../shared/types/project").ProjectFile[]) => Promise<void>;
+  replaceProjectFiles: ReplaceProjectFiles;
   syncFixesToGitHub: boolean;
   rerunAfterFix: boolean;
   autoFixIncludeWarn: boolean;

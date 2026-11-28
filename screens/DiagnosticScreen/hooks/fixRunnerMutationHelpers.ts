@@ -1,103 +1,62 @@
 import type { ProjectFile } from "../../../shared/types/project";
+import type { ReplaceProjectFiles } from "../../../contexts/projectContext/projectContext.contracts";
 import type { PreflightPatch } from "../../../lib/diagnostics/preflightTypes";
-import { validateFileContent, validateFilePath } from "../../../lib/validators";
-
+import { applyPatch, prepareProjectPatch } from "../../../lib/diagnostics/patchEngine";
+import { findOwnershipViolations } from "../../../lib/projectOwnership";
+import { normalizePath } from "../../../lib/validators";
 import type { FixHistoryEntry } from "../types";
+import { sameProjectFiles } from "./useDiagnosticFixRunnerHelpers";
 
 export const countPatchOperations = (patch: PreflightPatch): number =>
   (patch.upsert?.length ?? 0) + (patch.delete?.length ?? 0) + (patch.jsonMerge?.length ?? 0);
 
-export const collectNormalizedTouchedPaths = (patch: PreflightPatch): string[] => {
-  const touchedPaths = Array.from(
-    new Set<string>([
-      ...(patch.upsert ?? []).map((u) => u.path),
-      ...(patch.delete ?? []).map((p) => p),
-      ...(patch.jsonMerge ?? []).map((j) => j.path),
-    ]),
-  );
-
-  return touchedPaths
-    .map((p) => {
-      const v = validateFilePath(p);
-      if (!v.valid || !v.normalized)
-        throw new Error(`Ungültiger Pfad im Patch: ${p} (${v.errors.join(", ") || "invalid"})`);
-      return v.normalized;
-    })
-    .sort();
-};
+export const collectNormalizedTouchedPaths = (patch: PreflightPatch): string[] =>
+  prepareProjectPatch(patch).paths.sort();
 
 export const buildPatchApplyState = async (params: {
   patch: PreflightPatch;
   currentFiles: ProjectFile[];
-  applyJsonMerge: (files: ProjectFile[], jsonMerge: NonNullable<PreflightPatch["jsonMerge"]>) => Promise<ProjectFile[]>;
-}): Promise<{
-  nextFiles: ProjectFile[];
-  snapshot: ProjectFile[];
-  createdPaths: string[];
-  deletePaths: string[];
-}> => {
-  const normalizedTouched = collectNormalizedTouchedPaths(params.patch);
-  const currentMap = new Map(params.currentFiles.map((f) => [f.path, f] as const));
-  const snapshot: ProjectFile[] = [];
-  const createdPaths: string[] = [];
-
-  for (const p of normalizedTouched) {
-    const prev = currentMap.get(p);
-    if (prev) snapshot.push(prev);
-    else createdPaths.push(p);
+}): Promise<{ nextFiles: ProjectFile[]; changes: FixHistoryEntry["changes"] }> => {
+  const touched = collectNormalizedTouchedPaths(params.patch);
+  const violations = findOwnershipViolations("diagnosisAutofix", touched);
+  if (violations.length) {
+    throw new Error(`Patch überschreitet Ownership-Grenzen: ${violations.map((entry) => entry.reason).join(", ")}`);
   }
-
-  const nextMap = new Map(params.currentFiles.map((f) => [f.path, f.content] as const));
-  for (const u of params.patch.upsert ?? []) {
-    const pv = validateFilePath(u.path);
-    if (!pv.valid || !pv.normalized)
-      throw new Error(`Ungültiger Pfad im Patch: ${u.path} (${pv.errors.join(", ") || "invalid"})`);
-    const cv = validateFileContent(u.content ?? "");
-    if (!cv.valid) throw new Error(`Ungültiger File-Content für ${u.path}: ${cv.error ?? "unknown"}`);
-    nextMap.set(pv.normalized, u.content ?? "");
-  }
-
-  for (const p of params.patch.delete ?? []) {
-    const pv = validateFilePath(p);
-    if (!pv.valid || !pv.normalized)
-      throw new Error(`Ungültiger Pfad im Patch: ${p} (${pv.errors.join(", ") || "invalid"})`);
-    nextMap.delete(pv.normalized);
-  }
-
-  if (params.patch.jsonMerge?.length) {
-    const merged = await params.applyJsonMerge(
-      Array.from(nextMap.entries()).map(([path, content]) => ({ path, content })),
-      params.patch.jsonMerge,
-    );
-    nextMap.clear();
-    for (const f of merged) nextMap.set(f.path, f.content);
-  }
-
-  const nextFiles: ProjectFile[] = Array.from(nextMap.entries()).map(([path, content]) => ({
-    path,
-    content,
-  }));
-
-  const deletePaths = (params.patch.delete ?? [])
-    .map((p) => {
-      const pv = validateFilePath(p);
-      return pv.valid && pv.normalized ? pv.normalized : null;
-    })
-    .filter(Boolean) as string[];
-
-  return { nextFiles, snapshot, createdPaths, deletePaths };
+  const nextFiles = await applyPatch(params.currentFiles, params.patch);
+  const before = new Map(params.currentFiles.map(({ path, content }) => [normalizePath(path), content]));
+  const after = new Map(nextFiles.map(({ path, content }) => [normalizePath(path), content]));
+  const changes = touched.flatMap((path) => {
+    const previous = before.get(path);
+    const applied = after.get(path);
+    return previous === applied ? [] : [{ path, previous, applied }];
+  });
+  return { nextFiles, changes };
 };
+
+export function undoPatchFiles(entry: FixHistoryEntry, projectId: string, currentFiles: ProjectFile[]): ProjectFile[] {
+  if (entry.projectId !== projectId) throw new Error("Der rückgängig zu machende Fix gehört zu einem anderen Projekt.");
+
+  const current = new Map(currentFiles.map((file) => [file.path, file] as const));
+  for (const { path, previous, applied } of entry.changes) {
+    if (current.get(path)?.content !== applied) {
+      throw new Error(`Dateikonflikt beim Rückgängigmachen: ${path} wurde zwischenzeitlich geändert.`);
+    }
+    if (previous === undefined) current.delete(path);
+    else current.set(path, { path, content: previous });
+  }
+
+  return [...current.values()];
+}
 
 export const applyUndoHistoryEntry = async (params: {
   entry: FixHistoryEntry;
+  projectId: string;
   currentFiles: ProjectFile[];
-  replaceProjectFiles: (files: ProjectFile[]) => Promise<void>;
+  replaceProjectFiles: ReplaceProjectFiles;
 }) => {
-  const current = new Map(params.currentFiles.map((file) => [file.path, file.content] as const));
-  for (const path of params.entry.createdPaths ?? []) current.delete(path);
-  for (const file of params.entry.snapshot) current.set(file.path, file.content);
-
-  const nextFiles = Array.from(current.entries()).map(([path, content]) => ({ path, content }));
-  await params.replaceProjectFiles(nextFiles);
+  const nextFiles = undoPatchFiles(params.entry, params.projectId, params.currentFiles);
+  await params.replaceProjectFiles(nextFiles, (current) =>
+    current.id === params.projectId && sameProjectFiles(current.files, params.currentFiles),
+  );
   return nextFiles;
 };

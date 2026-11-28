@@ -343,6 +343,7 @@ export const CONFIG = {
       ".cjs",
       ".mjs",
       ".json",
+      "yarn.lock",
       ".md",
       ".svg",
       ".png",

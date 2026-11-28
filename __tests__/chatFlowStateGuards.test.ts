@@ -1,4 +1,4 @@
-import { buildProjectStateDigest, rebasePendingChangeOnLatest } from "../lib/chatFlowStateGuards";
+import { buildProjectStateDigest, captureProposalBase, rebasePendingChangeOnLatest } from "../lib/chatFlowStateGuards";
 import type { ProjectFile } from "../shared/types/project";
 
 describe("chatFlowStateGuards", () => {
@@ -27,7 +27,9 @@ describe("chatFlowStateGuards", () => {
       { path: "components/B.tsx", content: "export const B = () => null;" },
     ];
 
-    const { applyResult, driftDetected } = rebasePendingChangeOnLatest(latestFiles, pending);
+    const { applyResult, driftDetected } = rebasePendingChangeOnLatest(latestFiles, {
+      ...pending, baseFileContents: captureProposalBase(baseFiles, pending),
+    });
 
     expect(driftDetected).toBe(true);
     expect(applyResult.files.find((f) => f.path === "components/B.tsx")?.content).toContain("B");

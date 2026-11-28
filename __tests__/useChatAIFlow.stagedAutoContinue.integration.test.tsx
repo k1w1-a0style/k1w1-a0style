@@ -44,7 +44,9 @@ describe("useChatAIFlow staged auto continue integration", () => {
 
   it("auto-triggers the next staged block after applyChanges", async () => {
     const addChatMessage = jest.fn();
-    const updateProjectFiles = jest.fn().mockResolvedValue(undefined);
+    const applyChatProjectChange = jest.fn().mockResolvedValue({
+        applyResult: { files: [], created: ["App.tsx"], updated: [], skipped: [] }, driftDetected: false,
+      });
     const setShowConfirmModal = jest.fn();
 
     const processCalls: string[] = [];
@@ -83,7 +85,7 @@ describe("useChatAIFlow staged auto continue integration", () => {
         messages: [],
         projectFiles: [{ path: "App.tsx", content: "export default function App(){return null;}" }],
         addChatMessage,
-        updateProjectFiles,
+        applyChatProjectChange,
         autoFixRequest: null,
         clearAutoFixRequest: jest.fn(),
         hardScrollToBottom: jest.fn(),
@@ -113,7 +115,7 @@ describe("useChatAIFlow staged auto continue integration", () => {
       await result.current.applyChanges();
     });
 
-    expect(updateProjectFiles).toHaveBeenCalled();
+    expect(applyChatProjectChange).toHaveBeenCalled();
     expect(result.current.pendingPlan?.stagedNextBlockIndex).toBe(2);
     expect(result.current.pendingChange).not.toBeNull();
     expect(processCalls.some((entry) => entry.includes("Nur Block 2 umsetzen"))).toBe(true);
@@ -127,7 +129,9 @@ describe("useChatAIFlow staged auto continue integration", () => {
 
   it("keeps staged cursor stable and emits fallback notice when auto-continue fails", async () => {
     const addChatMessage = jest.fn();
-    const updateProjectFiles = jest.fn().mockResolvedValue(undefined);
+    const applyChatProjectChange = jest.fn().mockResolvedValue({
+        applyResult: { files: [], created: ["App.tsx"], updated: [], skipped: [] }, driftDetected: false,
+      });
 
     mockedUseChatAIRequestController.mockImplementation((args) => {
       return async (userContent: string, _isAutoFix?: boolean, forceBuilder?: boolean) => {
@@ -162,7 +166,7 @@ describe("useChatAIFlow staged auto continue integration", () => {
         messages: [],
         projectFiles: [{ path: "App.tsx", content: "export default function App(){return null;}" }],
         addChatMessage,
-        updateProjectFiles,
+        applyChatProjectChange,
         autoFixRequest: null,
         clearAutoFixRequest: jest.fn(),
         hardScrollToBottom: jest.fn(),
@@ -185,7 +189,7 @@ describe("useChatAIFlow staged auto continue integration", () => {
       await result.current.applyChanges();
     });
 
-    expect(updateProjectFiles).toHaveBeenCalled();
+    expect(applyChatProjectChange).toHaveBeenCalled();
     expect(result.current.pendingPlan?.mode).toBe("staged");
     expect(result.current.pendingPlan?.stagedNextBlockIndex).toBe(2);
     expect(result.current.pendingChange).toBeNull();
@@ -224,7 +228,9 @@ describe("useChatAIFlow staged auto continue integration", () => {
         messages: [],
         projectFiles: [{ path: "App.tsx", content: "export default function App(){return null;}" }],
         addChatMessage,
-        updateProjectFiles: jest.fn().mockResolvedValue(undefined),
+        applyChatProjectChange: jest.fn().mockResolvedValue({
+        applyResult: { files: [], created: ["App.tsx"], updated: [], skipped: [] }, driftDetected: false,
+      }),
         autoFixRequest: null,
         clearAutoFixRequest: jest.fn(),
         hardScrollToBottom: jest.fn(),
@@ -284,7 +290,9 @@ describe("useChatAIFlow staged auto continue integration", () => {
         messages: [],
         projectFiles: [{ path: "App.tsx", content: "export default function App(){return null;}" }],
         addChatMessage,
-        updateProjectFiles: jest.fn().mockResolvedValue(undefined),
+        applyChatProjectChange: jest.fn().mockResolvedValue({
+        applyResult: { files: [], created: ["App.tsx"], updated: [], skipped: [] }, driftDetected: false,
+      }),
         autoFixRequest: null,
         clearAutoFixRequest: jest.fn(),
         hardScrollToBottom: jest.fn(),
@@ -312,7 +320,9 @@ describe("useChatAIFlow staged auto continue integration", () => {
 
   it("does not complete or advance staged plan when pending applied block index is invalid", async () => {
     const addChatMessage = jest.fn();
-    const updateProjectFiles = jest.fn().mockResolvedValue(undefined);
+    const applyChatProjectChange = jest.fn().mockResolvedValue({
+        applyResult: { files: [], created: ["App.tsx"], updated: [], skipped: [] }, driftDetected: false,
+      });
     mockedUseChatAIRequestController.mockImplementation((args) => {
       return async (userContent: string) => {
         if (userContent === "start staged flow") {
@@ -338,7 +348,7 @@ describe("useChatAIFlow staged auto continue integration", () => {
         messages: [],
         projectFiles: [{ path: "App.tsx", content: "export default function App(){return null;}" }],
         addChatMessage,
-        updateProjectFiles,
+        applyChatProjectChange,
         autoFixRequest: null,
         clearAutoFixRequest: jest.fn(),
         hardScrollToBottom: jest.fn(),
@@ -357,7 +367,7 @@ describe("useChatAIFlow staged auto continue integration", () => {
       await result.current.applyChanges();
     });
 
-    expect(updateProjectFiles).toHaveBeenCalled();
+    expect(applyChatProjectChange).toHaveBeenCalled();
     expect(result.current.pendingPlan?.mode).toBe("staged");
     expect(result.current.pendingPlan?.stagedLastBlockIndex).toBe(0);
     expect(result.current.pendingPlan?.stagedNextBlockIndex).toBe(1);
