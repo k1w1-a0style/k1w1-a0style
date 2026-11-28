@@ -145,14 +145,16 @@ export const loadProjectFromStorage = (): Promise<ProjectData | null> => withPro
       : "Gespeicherter unverschluesselter Projektstand ist beschaedigt oder unlesbar.");
   }
 
+  const missingIdentity = typeof project.id !== "string" || !project.id.trim();
+  if (missingIdentity) project.id = uuidv4();
   await pruneProjectChunks(persisted.activeKeys);
   try {
     const { persist, retention } = await loadChatHistorySettings();
     project.chatHistory = persist ? trimChatHistory(project.chatHistory, retention) : [];
-    if (!encrypted) await persistProject(project, false);
+    if (!encrypted || missingIdentity) await persistProject(project, encrypted);
   } catch {
     // Leave a readable legacy record active if the migration or privacy setting read fails.
-    if (!encrypted) logger.warn("[projectStorage] Verschlüsselung des Altbestands ausstehend.");
+    if (!encrypted || missingIdentity) logger.warn("[projectStorage] Migration des Altbestands ausstehend.");
   }
   return project;
 });

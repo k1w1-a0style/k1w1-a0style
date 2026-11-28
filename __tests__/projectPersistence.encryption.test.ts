@@ -236,4 +236,13 @@ describe("project persistence encryption", () => {
     expect((await loadProjectFromStorage())?.id).toBe("active");
   });
 
+
+  it("assigns and persists a project identity when reading a legacy project without one", async () => {
+    const oldProject = makeProjectData({ id: undefined });
+    seedMockAsyncStorage({ [PROJECT_STORAGE_KEY]: JSON.stringify(oldProject) });
+    const firstLoad = await loadProjectFromStorage();
+    expect(firstLoad?.id).toEqual(expect.any(String));
+    expect((await loadProjectFromStorage())?.id).toBe(firstLoad?.id);
+  });
+
 });
