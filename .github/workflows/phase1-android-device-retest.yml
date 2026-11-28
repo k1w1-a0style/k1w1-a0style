@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          ref: 49983c8b503d8f0f4bad1897f5e68cf9e74b96a1
+          ref: 4496d90b9640f5998bd59c5459b0cdfdf3d0ac09
           fetch-depth: 0
           persist-credentials: false
       - name: Retrieve and validate the same signed APK
@@ -84,7 +84,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4
         with:
-          name: phase1-native-evidence-49983c8b
+          name: phase1-native-evidence-4496d90b
           path: device-evidence/
           if-no-files-found: error
           retention-days: 7
