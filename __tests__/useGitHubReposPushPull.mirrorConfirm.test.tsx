@@ -115,4 +115,31 @@ describe("useGitHubReposPushPull mirror confirmation", () => {
     expect(replaceProjectFiles).not.toHaveBeenCalled();
     expect(mockMarkRepoSyncSignature).not.toHaveBeenCalled();
   });
+  it("discards confirmation after selecting a different project", async () => {
+    let confirm: (() => void) | undefined;
+    jest.spyOn(Alert, "alert").mockImplementation((title, _message, buttons) => {
+      if (title.includes("Mirror löscht")) confirm = buttons?.find((entry) => entry.style === "destructive")?.onPress;
+    });
+    const replaceProjectFiles = jest.fn(async () => undefined);
+    const { result, rerender } = renderHook(
+      (current: typeof project) => useGitHubReposPushPull({
+        activeRepo: "owner/repo", activeBranch: "main", project: current,
+        normalizedLocalFiles: localFiles, replaceProjectFiles,
+        refreshSyncStatus: async () => undefined,
+        pullFromRepo: async () => completeSnapshot, withCoreFiles: (files) => files,
+      }),
+      { initialProps: project },
+    );
+    await act(async () => { await result.current.handlePull(); });
+    let applying: Promise<void> | undefined;
+    act(() => { applying = result.current.applyPulledFiles("mirror"); });
+    expect(confirm).toBeDefined();
+    rerender(makeProjectData({ id: "different", files: localFiles }));
+    await act(async () => {
+      confirm?.();
+      await applying;
+    });
+    expect(mockGetBranchHeadSha).not.toHaveBeenCalled();
+    expect(replaceProjectFiles).not.toHaveBeenCalled();
+  });
 });

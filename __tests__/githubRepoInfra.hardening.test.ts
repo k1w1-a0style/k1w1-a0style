@@ -1,6 +1,7 @@
 import { act, renderHook } from "@testing-library/react-native";
 
 import { pushFilesToRepoAdvanced } from "../infra/github/files";
+import { getBranches } from "../infra/github/branchOps";
 import { normalizeRepoPath } from "../infra/github/utils";
 import { MAX_PULL_TEXT_FILES, useGitHubRepos } from "../hooks/useGitHubRepos";
 import { fetchWithBackoff } from "../lib/retryWithBackoff";
@@ -67,6 +68,8 @@ describe("GitHub repo infra hardening", () => {
     expect(normalizeRepoPath("docs/readme.md")).toBe("docs/readme.md");
     expect(normalizeRepoPath("../secret.txt")).toBe("");
     expect(normalizeRepoPath("src/../secret.txt")).toBe("");
+    expect(normalizeRepoPath("/src/App.tsx")).toBe("");
+    expect(normalizeRepoPath("src//App.tsx")).toBe("");
   });
 
   it("rejects traversal-like push paths before any GitHub write happens", async () => {
@@ -142,6 +145,32 @@ describe("GitHub repo infra hardening", () => {
       branch: "main",
     })).rejects.toThrow(/unvollständig/);
     expect((global.fetch as jest.Mock).mock.calls.every(([, init]) => !init.method)).toBe(true);
+  });
+
+  it("rejects a tree response for a different object before writing", async () => {
+    (global.fetch as jest.Mock)
+      .mockResolvedValueOnce(createResponse({ ok: true, json: { commit: { sha: commitSha } } }))
+      .mockResolvedValueOnce(createResponse({ ok: true, json: { tree: { sha: treeSha } } }))
+      .mockResolvedValueOnce(createResponse({
+        ok: true, json: { sha: "d".repeat(40), tree: [], truncated: false },
+      }));
+    await expect(pushFilesToRepoAdvanced("owner", "repo", [{ path: "App.tsx", content: "x" }], {
+      branch: "main",
+    })).rejects.toThrow(/unvollständig oder ungültig/);
+    expect((global.fetch as jest.Mock).mock.calls.every(([, init]) => !init.method)).toBe(true);
+  });
+
+  it("loads the next branch page instead of hiding later branches", async () => {
+    const records = Array.from({ length: 100 }, (_, index) => ({
+      name: `branch-${index}`, commit: { sha: commitSha }, protected: false,
+    }));
+    (global.fetch as jest.Mock)
+      .mockResolvedValueOnce(createResponse({ ok: true, json: records }))
+      .mockResolvedValueOnce(createResponse({ ok: true, json: [{ name: "work", commit: { sha: commitSha } }] }));
+    const branches = await getBranches("owner", "repo");
+    expect(branches).toHaveLength(101);
+    expect(branches.at(-1)?.name).toBe("work");
+    expect(global.fetch).toHaveBeenLastCalledWith(expect.stringContaining("page=2"), expect.any(Object));
   });
 
   it("fails closed when the repo payload has no usable default branch", async () => {

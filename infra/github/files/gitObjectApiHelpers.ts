@@ -158,7 +158,10 @@ export const commitTreeAndUpdateRef = async (params: {
 };
 
 function assertTreeEntry(entry: GitHubTreeEntryPayload): asserts entry is Required<GitHubTreeEntryPayload> {
-  if (!entry?.path || !entry.sha || !entry.mode || !entry.type) {
+  if (typeof entry?.path !== "string" || !entry.path ||
+      typeof entry.sha !== "string" || !entry.sha ||
+      typeof entry.mode !== "string" || !entry.mode ||
+      typeof entry.type !== "string" || !entry.type) {
     throw new Error("GitHub-Dateibaum enthält unvollständige Einträge.");
   }
 }
@@ -174,7 +177,9 @@ export async function fetchRepoTreeEntries(params: {
     headers: params.headers,
     errorMessage: (status) => `Tree-Abruf fehlgeschlagen (${status}).`,
   });
-  if (treeJson.truncated !== false || !Array.isArray(treeJson.tree)) {
+  const resolvesExactTree = /^[0-9a-f]{40}$/i.test(params.treeRef);
+  if (treeJson.truncated !== false || !Array.isArray(treeJson.tree) ||
+      (resolvesExactTree && treeJson.sha !== params.treeRef)) {
     throw new Error("GitHub-Dateibaum ist unvollständig oder ungültig.");
   }
 

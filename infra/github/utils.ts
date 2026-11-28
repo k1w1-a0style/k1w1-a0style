@@ -37,10 +37,10 @@ export const normalizeRepoPath = (p: string) => {
     .replace(/\\/g, "/")
     .replace(/^(\.\/)+/, "");
 
-  if (!normalized) return "";
+  if (!normalized || normalized.startsWith("/") || /^[a-z]:/i.test(normalized) || normalized.includes("\0")) return "";
 
   const segments = normalized.split("/");
-  if (segments.some((segment) => segment === "..")) {
+  if (segments.some((segment) => !segment || segment === "." || segment === "..")) {
     return "";
   }
 
