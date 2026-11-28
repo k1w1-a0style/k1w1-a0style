@@ -170,7 +170,7 @@ describe("useCiLiteWorkflow behavior", () => {
       if (url.includes("github-run-artifact-json")) {
         return {
           ok: true,
-          json: async () => ({ json: { ok: true, eslint_exit: 0, tsc_exit: 0, github_sha: SHA } }),
+          text: async () => JSON.stringify({ json: { ok: true, eslint_exit: 0, tsc_exit: 0, github_sha: "b".repeat(40), source_commit_sha: SHA } }),
         } as Response;
       }
 
@@ -556,7 +556,7 @@ describe("useCiLiteWorkflow behavior", () => {
       if (url.includes("github-run-artifact-json")) {
         return {
           ok: true,
-          json: async () => ({ json: { ok: true, eslint_exit: 0, tsc_exit: 0, github_sha: SHA } }),
+          text: async () => JSON.stringify({ json: { ok: true, eslint_exit: 0, tsc_exit: 0, github_sha: "b".repeat(40), source_commit_sha: SHA } }),
         } as Response;
       }
 
@@ -1234,20 +1234,16 @@ describe("useCiLiteWorkflow behavior", () => {
     });
 
     await waitFor(() => {
-      expect(mockStorageMultiSet).toHaveBeenCalled();
-    });
-
-    const persistedEntries = mockStorageMultiSet.mock.calls.at(-1)?.[0] as [string, string][];
-    const scopedEntry = persistedEntries.find(([key]) =>
-      key === ciLiteSnapshotKeyForSelection({ linkedRepo: "owner/repo", linkedBranch: "main" }),
-    );
-
-    expect(scopedEntry).toBeTruthy();
-    expect(scopedEntry?.[1]).toBe(
-      JSON.stringify({
+      const persistedEntries = mockStorageMultiSet.mock.calls.at(-1)?.[0] as [string, string][] | undefined;
+      const scopedEntry = persistedEntries?.find(([key]) =>
+        key === ciLiteSnapshotKeyForSelection({ linkedRepo: "owner/repo", linkedBranch: "main" }),
+      );
+      expect(scopedEntry).toBeTruthy();
+      expect(JSON.parse(scopedEntry?.[1] ?? "null")).toMatchObject({
         repo: "owner/repo",
         branch: "main",
         sha: SHA,
+        checkoutVerified: true,
         runAtMs: NOW,
         workflowId: "k1w1-ci-lite.yml",
         jobId: "job-123",
@@ -1255,7 +1251,8 @@ describe("useCiLiteWorkflow behavior", () => {
         conclusion: "success",
         lintOk: true,
         typecheckOk: true,
-      }),
-    );
+      });
+    });
+
   });
 });

@@ -10,8 +10,7 @@ function makeRequest(jobId = 42): Request {
     method: "POST",
     headers: {
       "content-type": "application/json",
-      "x-k1w1-admin-key": "admin-secret",
-      authorization: `Bearer ${makeJwt({ role: "service_role" })}`,
+      authorization: "Bearer service-role",
       "x-forwarded-for": "198.51.100.8, 10.0.0.1",
     },
     body: JSON.stringify({ jobId }),
@@ -22,6 +21,7 @@ const baseJob = {
   id: 42,
   status: "queued",
   github_repo: "owner/repo",
+  branch: "main",
   github_run_id: 111,
   error_message: null,
 };
@@ -55,19 +55,24 @@ describe("check-eas-build route behavior", () => {
   function depsFor(
     job: Record<string, unknown>,
     onUpdate?: (patch: Record<string, unknown>) => void,
-    updateResult?: unknown,
+    updateResult?: { error?: unknown },
   ) {
+    let storedJob = { ...job };
     return {
       createSupabaseClient: () => ({
         from: () => ({
           select: () => ({
             eq: () => ({
-              maybeSingle: async () => ({ data: job, error: null }),
+              maybeSingle: async () => ({ data: storedJob, error: null }),
             }),
           }),
           update: (patch: Record<string, unknown>) => {
-            onUpdate?.(patch);
-            return { eq: async () => updateResult };
+            const query = Object.assign(Promise.resolve().then(() => {
+              onUpdate?.(patch);
+              if (!updateResult?.error) storedJob = { ...storedJob, ...patch };
+              return updateResult ?? {};
+            }), { eq: () => query });
+            return query;
           },
         }),
       }),
@@ -198,7 +203,7 @@ describe("check-eas-build route behavior", () => {
     expect(payload.status).toBe("queued");
     expect(payload.reconciled_from_github).toBe(false);
     expect(payload.reconciliation.reconciled).toBe(false);
-    expect(payload.reconciliation.upstream_error).toContain("reconcile_writeback_failed:write failed");
+    expect(payload.reconciliation.upstream_error).toContain("reconcile_failed:write failed");
     expect(payload.job.error_message).toBeNull();
   });
 
@@ -222,7 +227,7 @@ describe("check-eas-build route behavior", () => {
 
   it("keeps not-attempted metadata truthful when no GitHub linkage exists", async () => {
     const response = await handleCheckEasBuildRequest(makeRequest(), {
-      ...depsFor({ id: 42, status: "queued", github_repo: null, github_run_id: null }),
+      ...depsFor({ id: 42, status: "queued", github_repo: "owner/repo", github_run_id: null }),
       fetchRunState: async () => {
         throw new Error("must not be called");
       },
@@ -235,6 +240,58 @@ describe("check-eas-build route behavior", () => {
       upstream_status: null,
       upstream_error: null,
     });
+  });
+
+  it("expires an unclaimed pinned build so it can be retried", async () => {
+    const update = jest.fn();
+    const response = await handleCheckEasBuildRequest(makeRequest(), {
+      ...depsFor({
+        ...baseJob,
+        status: "dispatch_unknown",
+        created_at: new Date(Date.now() - 16 * 60_000).toISOString(),
+        approved_commit_sha: "a".repeat(40),
+      }, update),
+      fetchRunState: async () => { throw new Error("Expiration is based on the atomic claim."); },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ status: "dispatch_expired" });
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ status: "dispatch_expired" }));
+  });
+
+  it("does not expire a claimed build even if it was queued more than 15 minutes ago", async () => {
+    const fetchRunState = jest.fn(async () => ({
+      attempted: true, upstream_status: 200, runStatus: "in_progress", runConclusion: null, upstream_error: null,
+    }));
+    const response = await handleCheckEasBuildRequest(makeRequest(), {
+      ...depsFor({
+        ...baseJob,
+        status: "building",
+        created_at: new Date(Date.now() - 16 * 60_000).toISOString(),
+        approved_commit_sha: "a".repeat(40),
+        source_commit_sha: "a".repeat(40),
+      }),
+      fetchRunState,
+    });
+    expect(await response.json()).toMatchObject({ status: "building" });
+    expect(fetchRunState).toHaveBeenCalled();
+  });
+
+  it("does not disclose a job belonging to a different authenticated operator", async () => {
+    const req = new Request("http://localhost/check", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer " + makeJwt({ role: "build_admin", sub: "reader" }),
+      },
+      body: JSON.stringify({ jobId: 42 }),
+    });
+    const fetchRunState = jest.fn();
+    const response = await handleCheckEasBuildRequest(req, {
+      ...depsFor({ ...baseJob, owner_actor: "owner" }),
+      fetchRunState,
+    });
+    expect(response.status).toBe(404);
+    expect(fetchRunState).not.toHaveBeenCalled();
   });
 
   it("uses verified JWT actor as durable rate-limit subject when trusted IP is unavailable", async () => {
@@ -256,14 +313,13 @@ describe("check-eas-build route behavior", () => {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        "x-k1w1-admin-key": "admin-secret",
-        authorization: `Bearer ${makeJwt({ role: "service_role", sub: "verified-subject" })}`,
+        authorization: `Bearer ${makeJwt({ role: "authenticated", app_metadata: { role: "build_admin" }, sub: "verified-subject" })}`,
       },
       body: JSON.stringify({ jobId: 42 }),
     });
 
     const response = await handleCheckEasBuildRequest(req, {
-      ...depsFor({ id: 42, status: "queued", github_repo: null, github_run_id: null }),
+      ...depsFor({ id: 42, status: "queued", owner_actor: "verified-user-42", github_repo: "owner/repo", github_run_id: null }),
       fetchRunState: async () => {
         throw new Error("must not be called");
       },

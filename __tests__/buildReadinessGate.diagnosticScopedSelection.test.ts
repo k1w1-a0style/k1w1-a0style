@@ -1,3 +1,4 @@
+import { ciLiteSnapshotKeyForSelection } from "../lib/storageKeys";
 import { assertBuildReadiness } from "../project/services/buildStartService";
 import { computeDiagnosticProjectFingerprint } from "../lib/diagnosticReadinessRecord";
 import { makeProjectData } from "./helpers/projectTestHelpers";
@@ -21,10 +22,21 @@ describe("build readiness gate - diagnostic scoped selection", () => {
         repo: "k1w1-a0style/musik-player",
         branch: "main",
         projectFingerprint: computeDiagnosticProjectFingerprint(makeProject().files),
+        sourceCommitSha: "a".repeat(40),
         diagnosticOk: true,
         includePipelineChecks: true,
         focusedModes: ["preview"],
         checkedAt: new Date(now).toISOString(),
+      }),
+      [ciLiteSnapshotKeyForSelection(makeProject())]: JSON.stringify({
+        repo: "k1w1-a0style/musik-player",
+        branch: "main",
+        sha: "a".repeat(40),
+        checkoutVerified: true,
+        runAtMs: now,
+        lintOk: true,
+        typecheckOk: true,
+        conclusion: "success",
       }),
       diagnostic_last_ok: "false",
       ci_lite_lint_ok: "true",
@@ -40,7 +52,7 @@ describe("build readiness gate - diagnostic scoped selection", () => {
         storageGetItem: async (key: string) => storageMap[key] ?? null,
         getBranchHeadSha: async () => "a".repeat(40),
       }),
-    ).resolves.toBeUndefined();
+    ).resolves.toMatchObject({ ok: true });
   });
 
   it("blocks when the scoped diagnostic flag is missing even if a legacy global flag is green", async () => {

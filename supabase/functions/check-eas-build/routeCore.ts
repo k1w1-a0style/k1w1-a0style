@@ -4,20 +4,22 @@ import {
   getRequestRateLimitSubject,
   getServiceRoleKey,
   getSupabaseUrl,
-  requireWorkflowOperatorJwtRoleWithVerifiedActor,
-  requireScopedEdgeAuth,
   rateLimit,
   requireDurableRateLimit,
 } from "../_shared/auth.ts";
+import { requireBuildRouteAuth } from "../_shared/buildRouteAuth.ts";
+import { isAllowedGithubRepo, isAllowedGitRef } from "../_shared/github.ts";
 import { sanitizeErrorText } from "../_shared/errorSanitization.ts";
 import { buildReconciliationPatch } from "../_shared/buildJobConsistency.ts";
+
+type StatusUpdateQuery = { eq: (field: string, value: number | string) => StatusUpdateQuery } & PromiseLike<{ error?: unknown }>;
 
 type SupabaseClientContract = {
   from: (table: string) => {
     select: (cols: string) => {
       eq: (field: string, value: number) => { maybeSingle: () => Promise<{ data: unknown; error: unknown }> };
     };
-    update: (patch: Record<string, unknown>) => { eq: (field: string, value: number) => PromiseLike<unknown> };
+    update: (patch: Record<string, unknown>) => StatusUpdateQuery;
   };
 };
 
@@ -25,7 +27,9 @@ type BuildJobRow = {
   id: number;
   status?: string | null;
   github_repo?: string | null;
-  github_run_id?: number | null;
+  github_run_id?: number | string | null;
+  owner_actor?: string | null;
+  approved_commit_sha?: string | null;
   build_profile?: string | null;
   branch?: string | null;
   build_url?: string | null;
@@ -49,6 +53,8 @@ type ReconciliationInfo = {
 
 type CheckBuildRouteDeps = {
   createSupabaseClient: (url: string, key: string) => SupabaseClientContract;
+  discoverRunId?: (params: { githubRepo: string; jobId: number; approvedCommitSha: string; createdAt?: string | null }) =>
+    Promise<number | null>;
   fetchRunState: (params: { githubRepo: string; runId: number }) => Promise<{
     attempted: boolean;
     upstream_status: number | null;
@@ -78,15 +84,10 @@ export async function handleCheckEasBuildRequest(req: Request, deps: CheckBuildR
   if (cors) return cors;
 
   try {
-    const auth = requireScopedEdgeAuth(req, {
-      scope: "check-eas-build",
-      allowAdmin: true,
-      adminSecretEnv: "K1W1_EDGE_WORKFLOW_ADMIN_KEY",
-    });
-    if (auth) return auth;
-    const jwtActorGuard = await requireWorkflowOperatorJwtRoleWithVerifiedActor(req, "check-eas-build");
-    if (jwtActorGuard.guard) return jwtActorGuard.guard;
-    const rateLimitSubject = getRequestRateLimitSubject(req, jwtActorGuard.actor);
+    const auth = await requireBuildRouteAuth(req, "check-eas-build");
+    if (auth.guard) return auth.guard;
+    if (!auth.actor) return errorResponse("Unauthorized", req, 401);
+    const rateLimitSubject = getRequestRateLimitSubject(req, auth.actor, { preferActor: true });
 
     const durableRl = await requireDurableRateLimit(req, {
       scope: "check-eas-build",
@@ -121,49 +122,86 @@ export async function handleCheckEasBuildRequest(req: Request, deps: CheckBuildR
     const jobIdNumber = Number(jobId);
     const res = await supabase.from("build_jobs").select("*").eq("id", jobIdNumber).maybeSingle();
 
-    if (res.error) return errorResponse("DB error", req, 500, res.error);
+    if (res.error) return errorResponse("DB error", req, 500);
     if (!res.data) return errorResponse("Not found", req, 404, { jobId });
 
     const job = res.data as BuildJobRow;
-    let reconciledStatus: "completed" | "error" | null = null;
-    let reconciledFromGitHub = false;
-    let reconciledPatch: Record<string, unknown> | null = null;
-    const reconciliationInfo: ReconciliationInfo = { attempted: false, reconciled: false, upstream_status: null, upstream_error: null };
+    const githubRepo = job.github_repo;
+    if (!githubRepo || !isAllowedGithubRepo(githubRepo) || (job.branch && !isAllowedGitRef(job.branch))) {
+      return errorResponse("Not found", req, 404);
+    }
+    const canRead = auth.via === "service_role" || (
+      job.owner_actor ? job.owner_actor === auth.actor : auth.via === "admin_key"
+    );
+    if (!canRead) return errorResponse("Not found", req, 404);
 
-    if (job.github_repo && job.github_run_id) {
-      const runState = await deps.fetchRunState({ githubRepo: job.github_repo, runId: job.github_run_id });
-      reconciliationInfo.attempted = runState.attempted;
-      reconciliationInfo.upstream_status = runState.upstream_status;
-      reconciliationInfo.upstream_error = runState.upstream_error;
-      if (!runState.upstream_error && runState.runStatus) {
-        const reconciliation = buildReconciliationPatch({
-          currentStatus: job.status,
-          runStatus: runState.runStatus,
-          runConclusion: runState.runConclusion,
-          existingErrorMessage: job.error_message,
-        });
-        if (reconciliation) {
-          const updateResult = await supabase.from("build_jobs").update(reconciliation.patch).eq("id", job.id);
-          const updateError =
-            updateResult && typeof updateResult === "object" && "error" in updateResult
-              ? (updateResult as { error?: unknown }).error
-              : null;
-
-          if (updateError) {
-            reconciliationInfo.upstream_error = `reconcile_writeback_failed:${sanitizeErrorText(getUnknownErrorMessage(updateError))}`;
-          } else {
-            reconciledStatus = reconciliation.nextStatus;
-            reconciledFromGitHub = true;
-            reconciliationInfo.reconciled = true;
-            reconciledPatch = reconciliation.patch;
+    let effectiveJob = job;
+    const reconciliationInfo: ReconciliationInfo = {
+      attempted: false, reconciled: false, upstream_status: null, upstream_error: null,
+    };
+    const active = ["dispatching", "dispatch_unknown", "queued", "building"].includes(job.status ?? "");
+    if (active) {
+      const saveStatus = async (patch: Record<string, unknown>) => {
+        const result = await supabase.from("build_jobs").update(patch).eq("id", job.id).eq("status", job.status ?? "");
+        if (result.error) throw new Error(getUnknownErrorMessage(result.error));
+        const refreshed = await supabase.from("build_jobs").select("*").eq("id", job.id).maybeSingle();
+        if (refreshed.error || !refreshed.data) throw new Error("Build state update could not be verified");
+        effectiveJob = refreshed.data as BuildJobRow;
+      };
+      try {
+        const awaitingClaim = ["dispatching", "dispatch_unknown", "queued"].includes(job.status ?? "");
+        const reservationAgeMs = job.created_at ? Date.now() - Date.parse(job.created_at) : 0;
+        if (job.approved_commit_sha && awaitingClaim && reservationAgeMs >= 15 * 60_000) {
+          // The workflow claims the same active status atomically before EAS can start.
+          await saveStatus({
+            status: "dispatch_expired",
+            error_message: "Build runner did not claim the reservation within 15 minutes.",
+            completed_at: new Date().toISOString(),
+          });
+        } else {
+          let runId = Number(job.github_run_id) || null;
+          if (!runId && job.approved_commit_sha && deps.discoverRunId) {
+            reconciliationInfo.attempted = true;
+            runId = await deps.discoverRunId({ githubRepo, jobId: job.id, approvedCommitSha: job.approved_commit_sha, createdAt: job.created_at });
+          }
+          if (runId) {
+            const runState = await deps.fetchRunState({ githubRepo, runId });
+            reconciliationInfo.attempted ||= runState.attempted;
+            reconciliationInfo.upstream_status = runState.upstream_status;
+            reconciliationInfo.upstream_error = runState.upstream_error;
+            if (!runState.upstream_error && runState.runStatus) {
+              const reconciliation = buildReconciliationPatch({
+                currentStatus: job.status,
+                runStatus: runState.runStatus,
+                runConclusion: runState.runConclusion,
+                existingErrorMessage: job.status === "dispatch_unknown" ? null : job.error_message,
+              });
+              const lacksCommitProof = reconciliation?.nextStatus === "completed"
+                && job.approved_commit_sha && job.source_commit_sha !== job.approved_commit_sha;
+              if (lacksCommitProof) reconciliationInfo.upstream_error = "github_success_without_build_commit_proof";
+              if (reconciliation && !lacksCommitProof) {
+                await saveStatus({ ...reconciliation.patch, github_run_id: String(runId) });
+                reconciliationInfo.reconciled = effectiveJob.status === reconciliation.nextStatus;
+              } else if (!job.github_run_id) {
+                await saveStatus({
+                  status: lacksCommitProof ? "dispatch_unknown" : "queued",
+                  github_run_id: String(runId),
+                  error_message: lacksCommitProof ? "GitHub run completed without build commit proof." : null,
+                });
+              }
+            }
+          } else if (job.created_at && Date.now() - Date.parse(job.created_at) > 120_000 &&
+            ["dispatching", "queued"].includes(job.status ?? "")) {
+            await saveStatus({
+              status: "dispatch_unknown",
+              error_message: "No matching GitHub run has been confirmed.",
+            });
           }
         }
+      } catch (error) {
+        reconciliationInfo.upstream_error = "reconcile_failed:" + sanitizeErrorText(getUnknownErrorMessage(error));
       }
     }
-
-    const effectiveJob = reconciledPatch
-      ? ({ ...job, ...reconciledPatch } as BuildJobRow)
-      : job;
 
     const githubRunUrl = effectiveJob.github_run_id && effectiveJob.github_repo
       ? `https://github.com/${effectiveJob.github_repo}/actions/runs/${effectiveJob.github_run_id}`
@@ -194,17 +232,18 @@ export async function handleCheckEasBuildRequest(req: Request, deps: CheckBuildR
 
     return jsonResponse({
       ok: true,
-      status: reconciledStatus ?? effectiveJob.status ?? null,
-      reconciled_from_github: reconciledFromGitHub,
+      status: effectiveJob.status ?? null,
+      reconciled_from_github: reconciliationInfo.reconciled,
       reconciliation: reconciliationInfo,
       runId: effectiveJob.github_run_id ?? null,
       build_url: buildUrl,
       download_url: downloadUrl,
       source_commit_sha: sourceCommitSha,
+      approved_commit_sha: effectiveJob.approved_commit_sha ?? null,
       urls,
       job: {
         id: effectiveJob.id,
-        status: reconciledStatus ?? effectiveJob.status,
+        status: effectiveJob.status,
         github_repo: effectiveJob.github_repo ?? null,
         github_run_id: effectiveJob.github_run_id ?? null,
         build_profile: effectiveJob.build_profile ?? null,

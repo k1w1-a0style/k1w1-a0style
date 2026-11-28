@@ -113,6 +113,8 @@ export function validateTriggerBuildRequest(body: unknown): Ok<{
   githubRepo: string;
   buildProfile: "development" | "preview" | "production";
   branch: string;
+  approvedCommitSha: string;
+  requestId: string;
 }> | Err {
   if (!isObject(body)) return { ok: false, errors: { error: "body must be an object" } };
 
@@ -120,7 +122,13 @@ export function validateTriggerBuildRequest(body: unknown): Ok<{
   const buildProfile = body.buildProfile ?? body.build_profile ?? body.profile;
   const branch = body.branch ?? body.ref;
 
+  const approvedCommitSha = typeof body.approvedCommitSha === "string" ? body.approvedCommitSha.trim().toLowerCase() : "";
+  const requestId = typeof body.requestId === "string" ? body.requestId.trim().toLowerCase() : "";
   const errors: ValidationErrors = {};
+  if (!/^[0-9a-f]{40}$/.test(approvedCommitSha)) errors.approvedCommitSha = "Full approved commit SHA required";
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requestId)) {
+    errors.requestId = "Request UUID required";
+  }
 
   if (!isSafeGitHubRepoFullName(githubRepo)) {
     errors.githubRepo = "githubRepo must be like owner/repo";
@@ -147,6 +155,8 @@ export function validateTriggerBuildRequest(body: unknown): Ok<{
       githubRepo,
       buildProfile,
       branch: br.value,
+      approvedCommitSha,
+      requestId,
     },
   };
 }
@@ -157,10 +167,10 @@ export function validateCheckBuildRequest(body: unknown): Ok<{ jobId: string }> 
 
   let normalized: string | null = null;
   if (typeof rawJobId === "number") {
-    normalized = Number.isInteger(rawJobId) && rawJobId > 0 ? String(rawJobId) : null;
+    normalized = Number.isSafeInteger(rawJobId) && rawJobId > 0 ? String(rawJobId) : null;
   } else if (isString(rawJobId)) {
     const trimmed = rawJobId.trim();
-    normalized = /^[1-9]\d*$/.test(trimmed) ? trimmed : null;
+    normalized = /^[1-9]\d*$/.test(trimmed) && Number.isSafeInteger(Number(trimmed)) ? trimmed : null;
   }
 
   if (!normalized) {

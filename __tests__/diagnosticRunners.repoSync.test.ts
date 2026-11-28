@@ -10,6 +10,10 @@ jest.mock("../lib/diagnostics/buildPipelineDiagnostics", () => ({
 }));
 
 const mockGetItem = jest.fn();
+jest.mock("../infra/github/githubService", () => ({
+  ...jest.requireActual("../infra/github/githubService"),
+  getBranchHeadSha: jest.fn(async () => "a".repeat(40)),
+}));
 jest.mock("@react-native-async-storage/async-storage", () => ({
   getItem: mockGetItem,
 }));
@@ -25,14 +29,15 @@ describe("runPipelineChecks repo sync guard", () => {
   it("blocks pipeline checks when local state drifted from tracked repo signature", async () => {
     const files = [makeProjectFile("app.json", "{}")];
     const staleSig = computeProjectFilesSignature([makeProjectFile("app.json", "{\"x\":1}")]);
-    const key = `repo_sync_signature::${encodeURIComponent("owner/repo")}::${encodeURIComponent("main")}`;
-    mockGetItem.mockImplementation(async (k: string) => (k === key ? staleSig : null));
+    const key = "repo_sync_v2::p::owner%2Frepo::main";
+    mockGetItem.mockImplementation(async (k: string) => (k === key ? JSON.stringify({ signature: staleSig, remoteSha: "a".repeat(40), partial: false }) : null));
 
     const all: PreflightCheckResult[] = [];
     await runPipelineChecks({
       includePipelineChecks: true,
       linkedRepo: "owner/repo",
       linkedBranch: "main",
+      projectId: "p",
       files,
       pipelineAppliesToFocus: () => true,
       all,

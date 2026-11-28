@@ -6,19 +6,20 @@ import { handleTriggerEasBuildRequest } from "./routeCore.ts";
 async function resolveCommitSha(githubRepo: string, branch: string): Promise<string | null> {
   const [owner, repo] = githubRepo.split("/");
   const commitResp = await githubFetch(
-    `${GITHUB_API_BASE}/repos/${owner}/${repo}/commits/${encodeURIComponent(branch)}`,
+    `${GITHUB_API_BASE}/repos/${owner}/${repo}/branches/${encodeURIComponent(branch)}`,
     { method: "GET" },
   );
   if (!commitResp.ok) return null;
-  const json = await commitResp.json().catch((): null => null) as { sha?: unknown } | null;
-  return typeof json?.sha === "string" && json.sha.trim() ? json.sha.trim() : null;
+  const json = await commitResp.json().catch((): null => null) as { commit?: { sha?: unknown } } | null;
+  const sha = json?.commit?.sha;
+  return typeof sha === "string" && /^[0-9a-f]{40}$/i.test(sha) ? sha.toLowerCase() : null;
 }
 
 /**
  * Creates a build_jobs row and triggers the GitHub repository_dispatch event (trigger-eas-build).
  *
  * Contract:
- * - Input: { githubRepo, buildProfile, branch }
+ * - Input: { githubRepo, buildProfile, branch, approvedCommitSha, requestId }
  * - Output: { ok: true, jobId, githubRepo, branch, buildProfile }
  */
 Deno.serve((req) => handleTriggerEasBuildRequest(req, {

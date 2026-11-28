@@ -28,9 +28,11 @@ export function shouldReconcileBuildStatus(
   return !["completed", "error", "failed", "cancelled"].includes(current);
 }
 
-export function resolveDispatchRef(branch: string, sourceCommitSha?: string | null): string {
-  const sha = (sourceCommitSha ?? "").trim();
-  return sha || branch;
+export function resolveDispatchRef(approvedCommitSha: string): string {
+  if (!/^[0-9a-f]{40}$/.test(approvedCommitSha)) {
+    throw new Error("Build dispatch requires the full approved commit SHA.");
+  }
+  return approvedCommitSha;
 }
 
 export function buildReconciliationPatch(input: {

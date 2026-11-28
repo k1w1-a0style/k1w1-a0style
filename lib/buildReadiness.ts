@@ -24,6 +24,7 @@ export type BuildReadinessDeps = {
 
 export type BuildReadinessOptions = {
   projectFiles?: ProjectFile[] | null;
+  expectedCommitSha?: string;
 };
 
 export type BuildReadinessContext = {
@@ -199,6 +200,25 @@ export async function evaluateBuildReadiness(
     return createBlockedResult({
       reasonCode,
       context,
+    });
+  }
+
+  if (options.expectedCommitSha && persistedCiLite.snapshot.sha !== options.expectedCommitSha) {
+    return createBlockedResult({
+      reasonCode: BUILD_READINESS_REASON_CODES.CI_LITE_SHA_MISMATCH,
+      context,
+    });
+  }
+  if (!persistedCiLite.snapshot.checkoutVerified) {
+    return createBlockedResult({
+      reasonCode: BUILD_READINESS_REASON_CODES.CI_LITE_INVALID_SNAPSHOT,
+      context,
+    });
+  }
+  if (diagRecord?.sourceCommitSha !== persistedCiLite.snapshot.sha) {
+    return createBlockedResult({
+      reasonCode: BUILD_READINESS_REASON_CODES.DIAGNOSTIC_NOT_GREEN,
+      context: { ...context, diagnosticOk: false },
     });
   }
 

@@ -36,9 +36,10 @@ describe("build job consistency helpers", () => {
   });
 
   it("prefers source commit sha for deterministic dispatch ref selection", () => {
-    expect(resolveDispatchRef("main", "abc123")).toBe("abc123");
-    expect(resolveDispatchRef("main", "")).toBe("main");
-    expect(resolveDispatchRef("release/x", null)).toBe("release/x");
+    const sha = "a".repeat(40);
+    expect(resolveDispatchRef(sha)).toBe(sha);
+    expect(() => resolveDispatchRef("main")).toThrow(/approved commit SHA/);
+    expect(() => resolveDispatchRef("")).toThrow(/approved commit SHA/);
   });
 
   it("creates reconciliation patch for stale success writeback loss", () => {

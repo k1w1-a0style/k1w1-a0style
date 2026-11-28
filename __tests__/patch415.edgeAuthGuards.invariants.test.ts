@@ -6,8 +6,7 @@ const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), "ut
 describe("patch415 edge auth guard invariants", () => {
   const sharedAuth = "supabase/functions/_shared/auth.ts";
   const workflowScoped = [
-    "supabase/functions/trigger-eas-build/routeCore.ts",
-    "supabase/functions/check-eas-build/routeCore.ts",
+    "supabase/functions/_shared/buildRouteAuth.ts",
     "supabase/functions/github-workflow-dispatch/index.ts",
     "supabase/functions/github-workflow-runs/index.ts",
     "supabase/functions/github-workflow-logs/index.ts",
@@ -41,6 +40,9 @@ describe("patch415 edge auth guard invariants", () => {
       }
       expect(src).not.toContain("const auth = requireAdminKey(req);");
       expect(src).not.toContain("const authError = requireAdminKey(req);");
+    }
+    for (const route of ["trigger-eas-build", "check-eas-build"]) {
+      expect(read(`supabase/functions/${route}/routeCore.ts`)).toContain(`requireBuildRouteAuth(req, "${route}")`);
     }
   });
 
@@ -92,7 +94,7 @@ describe("patch415 edge auth guard invariants", () => {
 
   it("keeps save_preview on verified JWT", () => {
     const previewSrc = read("supabase/functions/save_preview/index.ts");
-    expect(previewSrc).toContain("requireJwtRoleWithVerifiedActor: async (request, scope) => {");
+    expect(previewSrc).toContain("requireJwtRoleWithVerifiedActor: requireVerifiedJwtWithActor");
     expect(previewSrc).not.toContain("requireScopedEdgeAuth(req, {");
     expect(previewSrc).not.toContain('x-k1w1-admin-key');
   });

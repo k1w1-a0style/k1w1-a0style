@@ -370,7 +370,7 @@ describe("projectContextBuildHelpers orchestration guards", () => {
       nowIso: "2026-04-05T00:00:03.000Z",
     });
 
-    expect(pollAbort.status).toBe("error");
+    expect(pollAbort.status).toBe("building");
     expect(pollAbort.message).toContain("Timeout");
     expect(pollAbort.lastUpdatedAt).toBe("2026-04-05T00:00:03.000Z");
 

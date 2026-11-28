@@ -1,9 +1,9 @@
 name: K1W1 Triggered Build
-run-name: "EAS ${{ github.event.client_payload.build_profile || github.event.inputs.profile || 'preview' }} • ${{ github.event.client_payload.ref || github.event.inputs.ref }}"
+run-name: "EAS ${{ github.event.client_payload.build_profile || github.event.inputs.profile || 'preview' }} • ${{ github.event.client_payload.ref || github.event.inputs.ref }} • job:${{ github.event.client_payload.job_id || github.event.inputs.job_id || 'manual' }}"
 
 on:
   repository_dispatch:
-    types: [trigger-eas-build]
+    types: [trigger-eas-build-pinned]
   workflow_dispatch:
     inputs:
       ref:
@@ -49,6 +49,7 @@ jobs:
       job_id: ${{ steps.resolve.outputs.job_id }}
       autofix: ${{ steps.resolve.outputs.autofix }}
       strict_lockfile: ${{ steps.resolve.outputs.strict_lockfile }}
+      approved_commit_sha: ${{ steps.resolve.outputs.approved_commit_sha }}
     steps:
       - name: Resolve inputs
         id: resolve
@@ -56,6 +57,7 @@ jobs:
         env:
           RAW_REF: ${{ github.event.client_payload.ref || github.event.inputs.ref || '' }}
           RAW_PROFILE: ${{ github.event.client_payload.build_profile || github.event.client_payload.buildProfile || github.event.inputs.profile || 'preview' }}
+          APPROVED_SHA: ${{ github.event.client_payload.source_commit_sha || '' }}
           RAW_JOB_ID: ${{ github.event.client_payload.job_id || github.event.inputs.job_id || '' }}
           RAW_AUTOFIX: ${{ github.event.client_payload.autofix || (github.event_name == 'workflow_dispatch' && inputs.autofix) || false }}
           RAW_STRICT_LOCKFILE: ${{ github.event.client_payload.strict_lockfile || (github.event_name == 'workflow_dispatch' && inputs.strict_lockfile) || 'auto' }}
@@ -135,7 +137,19 @@ jobs:
               ;;
           esac
 
+          if [ "$GITHUB_EVENT_NAME" = "repository_dispatch" ]; then
+            if [[ ! "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ ]] || [ "$REF" != "$APPROVED_SHA" ] || [[ ! "$JOB_ID" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::App dispatch requires an approved commit SHA and numeric job ID."
+              exit 1
+            fi
+            if [ "$AUTOFIX" != "false" ] || [ "$STRICT_LOCKFILE" != "true" ]; then
+              echo "::error::App dispatch requires a read-only checkout and strict dependency lockfile."
+              exit 1
+            fi
+          fi
+
           {
+            printf 'approved_commit_sha=%s\n' "$APPROVED_SHA"
             printf 'ref=%s\n' "$REF"
             printf 'profile=%s\n' "$PROFILE"
             printf 'job_id=%s\n' "$JOB_ID"
@@ -154,6 +168,7 @@ jobs:
       platform: android
       autofix: ${{ fromJSON(needs.resolve.outputs.autofix) }}
       strict_lockfile: ${{ needs.resolve.outputs.strict_lockfile }}
+      approved_commit_sha: ${{ needs.resolve.outputs.approved_commit_sha }}
     secrets:
       EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}

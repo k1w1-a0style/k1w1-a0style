@@ -1,429 +1,162 @@
-/**
- * Integration-ish tests for project/services/buildStartService.startBuildJob
- * Focus: build-profile normalization, fail-closed GitHub push + workflow autofix sequencing,
- * and Supabase Edge invoke payload/headers.
- */
-import {
-  STORAGE_KEYS,
-  diagnosticLastOkKeyForSelection,
-  diagnosticReadinessRecordKeyForSelection,
-} from "../../lib/storageKeys";
-import { computeProjectFilesSignature } from "../../lib/repoSyncOrchestration";
-import { getCanonicalProjectFilesForOps } from "../../lib/getMaterializedProjectFiles";
+import { ciLiteSnapshotKeyForSelection, diagnosticReadinessRecordKeyForSelection } from "../storageKeys";
+import { markRepoSyncSignature } from "../repoSyncOrchestration";
+import { getCanonicalProjectFilesForOps } from "../getMaterializedProjectFiles";
 import { makeProjectData, makeProjectFile } from "../../__tests__/helpers/projectTestHelpers";
-import {
-  buildDiagnosticReadinessRecord,
-  computeDiagnosticProjectFingerprint,
-} from "../../lib/diagnosticReadinessRecord";
+import { buildDiagnosticReadinessRecord, computeDiagnosticProjectFingerprint } from "../diagnosticReadinessRecord";
+import { startBuildJob } from "../../project/services/buildStartService";
 
-const mockGetItem = jest.fn();
-const mockSetItem = jest.fn();
-const mockAssertBuildReadiness = jest.fn();
-
-jest.mock("@react-native-async-storage/async-storage", () => ({
-  __esModule: true,
-  default: {
-    getItem: mockGetItem,
-    setItem: mockSetItem,
-  },
-  getItem: mockGetItem,
-  setItem: mockSetItem,
-}));
-
-jest.mock("../../lib/logger", () => ({
-  logger: {
-    info: jest.fn(),
-    warn: jest.fn(),
-    error: jest.fn(),
-    debug: jest.fn(),
-  },
-}));
-
-jest.doMock(require.resolve("../../lib/buildReadiness"), () => {
-  const actual = jest.requireActual("../../lib/buildReadiness");
-  return {
-    ...actual,
-    assertBuildReadiness: mockAssertBuildReadiness,
-  };
-});
-
-const mockGitHub = {
-  getWorkflowAdminKey: jest.fn(),
-  getBranchHeadSha: jest.fn(),
-  pushFilesToRepo: jest.fn(),
-};
-
-const mockAutoFix = {
-  autoFixCIWorkflows: jest.fn(),
-};
-
+const SHA_A = "a".repeat(40);
+const SHA_B = "b".repeat(40);
+const OPERATOR_JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYnVpbGRfYWRtaW4ifQ.signature";
+const mockGetBranchHead = jest.fn();
+const mockPush = jest.fn();
+const mockCompare = jest.fn();
 const mockInvoke = jest.fn();
+const mockGetSession = jest.fn();
 
-const mockSupabase: any = {
-  auth: {
-    getSession: jest.fn(async () => ({
-      data: { session: { access_token: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYnVpbGRfYWRtaW4iLCJzdWIiOiJ0ZXN0IiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl" } },
-    })),
-  },
-  functions: {
-    invoke: mockInvoke,
-  },
-};
-
-const ghServicePath = require.resolve("../../infra/github/githubService");
-const ciAutoFixPath = require.resolve("../../lib/diagnostics/ciAutoFix");
-const supabasePath = require.resolve("../../lib/supabase");
-
-// IMPORTANT: mock by resolved absolute path so it matches any importer string.
-jest.doMock(ghServicePath, () => mockGitHub);
-jest.doMock(ciAutoFixPath, () => mockAutoFix);
-jest.doMock(supabasePath, () => ({
-  ensureSupabaseClient: jest.fn(async () => mockSupabase),
+jest.mock("../../infra/github/githubService", () => ({
+  getWorkflowAdminKey: jest.fn(async () => null),
+  getBranchHeadSha: (...params: unknown[]) => mockGetBranchHead(...params),
+  pushFilesToRepoAdvanced: (...params: unknown[]) => mockPush(...params),
+  compareLocalFilesWithRepo: (...params: unknown[]) => mockCompare(...params),
+}));
+jest.mock("../supabase", () => ({
+  ensureSupabaseClient: jest.fn(async () => ({
+    auth: { getSession: () => mockGetSession() },
+    functions: { invoke: (...params: unknown[]) => mockInvoke(...params) },
+  })),
 }));
 
-// Require AFTER mocks
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const { startBuildJob } = require("../../project/services/buildStartService");
-
-function makeProject(overrides = {}) {
-  return makeProjectData({
-    files: [
-      makeProjectFile("app.json", "{}"),
-      makeProjectFile("src/index.ts", "export const x=1;"),
-    ],
-    linkedRepo: "k1w1-a0style/musik-player",
-    linkedBranch: "main",
-    ...overrides,
-  });
-}
-
-function repoSyncKey(repo: string, branch: string): string {
-  return `repo_sync_signature::${encodeURIComponent(repo.trim().toLowerCase())}::${encodeURIComponent(branch.trim())}`;
-}
-
-describe("startBuildJob (integration)", () => {
+describe("startBuildJob integration", () => {
+  const store = new Map<string, string>();
   const deps = {
-    storageGetItem: (key: string) => mockGetItem(key),
-    storageSetItem: (key: string, value: string) => mockSetItem(key, value),
-    getBranchHeadSha: (owner: string, repo: string, branch: string) =>
-      mockGitHub.getBranchHeadSha(owner, repo, branch),
+    storageGetItem: async (key: string) => store.get(key) ?? null,
+    storageSetItem: async (key: string, value: string) => { store.set(key, value); },
   };
+  const project = makeProjectData({
+    id: "project-1",
+    files: [makeProjectFile("app.json", "{}"), makeProjectFile("src/index.ts", "export const x=1;")],
+    linkedRepo: "owner/repo",
+    linkedBranch: "main",
+  });
+  const files = getCanonicalProjectFilesForOps(project);
+  const comparison = { remoteSha: SHA_B, isPartial: false, modified: 0, localOnly: 0, remoteOnly: 0 };
+
+  async function recordSync(baseFiles = files) {
+    await markRepoSyncSignature({
+      linkedRepo: project.linkedRepo, linkedBranch: project.linkedBranch, projectId: project.id,
+      files: baseFiles, remoteSha: SHA_A, storageSetItem: deps.storageSetItem,
+    });
+  }
+
+  function approvals(sha: string, diagnosticSha = sha) {
+    const repo = project.linkedRepo ?? "";
+    const branch = project.linkedBranch ?? "";
+    store.set(diagnosticReadinessRecordKeyForSelection(project), JSON.stringify(buildDiagnosticReadinessRecord({
+      repo, branch,
+      projectFingerprint: computeDiagnosticProjectFingerprint(files),
+      sourceCommitSha: diagnosticSha,
+      diagnosticOk: true,
+      includePipelineChecks: true,
+      focusedModes: ["preview"],
+    })));
+    store.set(ciLiteSnapshotKeyForSelection(project), JSON.stringify({
+      repo, branch, sha, checkoutVerified: true, conclusion: "success", lintOk: true, typecheckOk: true, runAtMs: Date.now(),
+    }));
+  }
 
   beforeEach(() => {
+    store.clear();
     jest.clearAllMocks();
-    mockAssertBuildReadiness.mockResolvedValue(undefined);
-    mockSetItem.mockResolvedValue(undefined);
-    const project = makeProject();
-    const repo = "k1w1-a0style/musik-player";
-    const branch = "main";
-    const syncKey = repoSyncKey(repo, branch);
-    const syncSig = `stale:${computeProjectFilesSignature(getCanonicalProjectFilesForOps(project))}`;
-    const readinessKey = diagnosticReadinessRecordKeyForSelection({ linkedRepo: repo, linkedBranch: branch });
-    const readinessRecord = buildDiagnosticReadinessRecord({
-      repo,
-      branch,
-      projectFingerprint: computeDiagnosticProjectFingerprint(project.files),
-      diagnosticOk: true,
-      includePipelineChecks: true,
-      focusedModes: ["preview"],
-    });
-    mockGetItem.mockImplementation(async (key: string) => {
-      if (key.startsWith("diagnostic_last_ok::")) {
-        return "true";
-      }
-      switch (key) {
-        case readinessKey:
-          return JSON.stringify(readinessRecord);
-        case STORAGE_KEYS.CI_LITE_LINT_OK:
-        case STORAGE_KEYS.CI_LITE_TYPECHECK_OK:
-          return "true";
-        case STORAGE_KEYS.CI_LITE_LAST_REPO:
-          return "k1w1-a0style/musik-player";
-        case STORAGE_KEYS.CI_LITE_LAST_BRANCH:
-          return "main";
-        case STORAGE_KEYS.CI_LITE_LAST_SHA:
-          return "1111111111111111111111111111111111111111";
-        case STORAGE_KEYS.CI_LITE_LAST_RUN_AT:
-          return String(Date.now());
-        case syncKey:
-          return syncSig;
-        default:
-          return null;
-      }
-    });
-    mockGitHub.getWorkflowAdminKey.mockResolvedValue("adminkey");
-    mockGitHub.getBranchHeadSha.mockResolvedValue("1111111111111111111111111111111111111111");
-    mockGitHub.pushFilesToRepo.mockResolvedValue(undefined);
-    mockAutoFix.autoFixCIWorkflows.mockResolvedValue(undefined);
+    approvals(SHA_A);
+    mockGetBranchHead.mockReset().mockResolvedValue(SHA_A);
+    mockPush.mockReset().mockResolvedValue({ commitSha: SHA_B });
+    mockCompare.mockReset().mockResolvedValue(comparison);
+    mockGetSession.mockReset().mockResolvedValue({ data: { session: { access_token: OPERATOR_JWT } } });
+    mockInvoke.mockReset().mockResolvedValue({ data: { ok: true, jobId: 42, approved_commit_sha: SHA_A, status: "queued" }, error: null });
+  });
 
-    mockInvoke.mockResolvedValue({
-      data: { jobId: 42 },
-      error: null,
+  it("dispatches the approved SHA for an unchanged repo and normalizes a numeric job ID", async () => {
+    await recordSync();
+    await expect(startBuildJob({ project, deps, buildProfile: "development" })).resolves.toMatchObject({
+      jobId: "42", buildProfile: "development", sourceCommitSha: SHA_A, dispatchStatus: "queued",
+    });
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(mockInvoke).toHaveBeenCalledWith("trigger-eas-build", {
+      headers: { Authorization: "Bearer " + OPERATOR_JWT, "content-type": "application/json" },
+      body: {
+        githubRepo: "owner/repo", branch: "main", buildProfile: "development",
+        approvedCommitSha: SHA_A, requestId: expect.any(String),
+      },
     });
   });
 
-  it("pushes files, ensures workflows, then invokes TRIGGER_EAS_BUILD with normalized profile", async () => {
-    const project = makeProject({ linkedBranch: "main" });
-    const canonicalFiles = getCanonicalProjectFilesForOps(project);
-    expect(canonicalFiles).not.toEqual(project.files);
-    expect(canonicalFiles.find((file) => file.path === "app.json")?.content).toContain("\"slug\": \"test\"");
-
-    const res = await startBuildJob({ project, buildProfile: "development", deps });
-
-    expect(mockGitHub.pushFilesToRepo).toHaveBeenCalledTimes(1);
-    expect(mockGitHub.pushFilesToRepo).toHaveBeenCalledWith(
-      "k1w1-a0style",
-      "musik-player",
-      canonicalFiles,
-      "main",
-    );
-    expect(mockAutoFix.autoFixCIWorkflows).toHaveBeenCalledWith({
-      owner: "k1w1-a0style",
-      repo: "musik-player",
-      branch: "main",
-    });
-
-    // Supabase edge function invoke payload + JWT/admin header
-    expect(mockInvoke).toHaveBeenCalledTimes(1);
-    const [fnName, opts] = mockInvoke.mock.calls[0];
-
-    expect(typeof fnName).toBe("string");
-    expect(opts?.headers?.Authorization).toBe("Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYnVpbGRfYWRtaW4iLCJzdWIiOiJ0ZXN0IiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl");
-    expect(opts?.headers?.["x-k1w1-admin-key"]).toBeUndefined();
-    expect(opts?.body).toEqual({
-      githubRepo: "k1w1-a0style/musik-player",
-      buildProfile: "development",
-      branch: "main",
-    });
-
-    expect(res).toEqual({
-      jobId: "42",
-      githubRepo: "k1w1-a0style/musik-player",
-      branch: "main",
-      buildProfile: "development",
-    });
-  });
-
-  it("aborts build when push fails before workflow autofix or dispatch", async () => {
-    mockGitHub.pushFilesToRepo.mockRejectedValueOnce(new Error("push failed"));
-    const project = makeProject({ linkedBranch: "dev" });
-    const syncKey = repoSyncKey("k1w1-a0style/musik-player", "dev");
-    const diagKey = diagnosticLastOkKeyForSelection({ linkedRepo: "k1w1-a0style/musik-player", linkedBranch: "dev" });
-    const readinessKey = diagnosticReadinessRecordKeyForSelection({
-      linkedRepo: "k1w1-a0style/musik-player",
-      linkedBranch: "dev",
-    });
-    const syncSig = `stale:${computeProjectFilesSignature(getCanonicalProjectFilesForOps(project))}`;
-    const readinessRecord = buildDiagnosticReadinessRecord({
-      repo: "k1w1-a0style/musik-player",
-      branch: "dev",
-      projectFingerprint: computeDiagnosticProjectFingerprint(project.files),
-      diagnosticOk: true,
-      includePipelineChecks: true,
-      focusedModes: ["preview"],
-    });
-    mockGetItem.mockImplementation(async (key: string) => {
-      switch (key) {
-        case diagKey:
-        case readinessKey:
-          return key === readinessKey ? JSON.stringify(readinessRecord) : "true";
-        case STORAGE_KEYS.CI_LITE_LINT_OK:
-        case STORAGE_KEYS.CI_LITE_TYPECHECK_OK:
-          return "true";
-        case STORAGE_KEYS.CI_LITE_LAST_REPO:
-          return "k1w1-a0style/musik-player";
-        case STORAGE_KEYS.CI_LITE_LAST_BRANCH:
-          return "dev";
-        case STORAGE_KEYS.CI_LITE_LAST_SHA:
-          return "1111111111111111111111111111111111111111";
-        case STORAGE_KEYS.CI_LITE_LAST_RUN_AT:
-          return String(Date.now());
-        case syncKey:
-          return syncSig;
-        default:
-          return null;
-      }
-    });
-
-    await expect(startBuildJob({ project, buildProfile: "preview", deps })).rejects.toThrow(
-      /Build abgebrochen: Lokale Aenderungen konnten nicht erfolgreich ins Ziel-Repo gepusht werden\./i,
-    );
-    expect(mockAutoFix.autoFixCIWorkflows).not.toHaveBeenCalled();
+  it("pushes local changes against the recorded head, then blocks the approval for the old commit", async () => {
+    await recordSync([makeProjectFile("app.json", "{\"old\":true}")]);
+    mockGetBranchHead.mockResolvedValueOnce(SHA_A).mockResolvedValue(SHA_B);
+    await expect(startBuildJob({ project, deps })).rejects.toThrow(/ci_lite_sha_mismatch/);
+    expect(mockPush).toHaveBeenCalledWith("owner", "repo", files, expect.objectContaining({ branch: "main", expectedHeadSha: SHA_A }));
     expect(mockInvoke).not.toHaveBeenCalled();
   });
 
-  it("normalizes numeric job ids from the edge function to string", async () => {
-    mockInvoke.mockResolvedValueOnce({
-      data: { jobId: 7 },
-      error: null,
-    });
-
-    const res = await startBuildJob({
-      project: makeProject(),
-      buildProfile: "production",
-      deps,
-    });
-
-    expect(res.jobId).toBe("7");
-  });
-
-  it("throws when edge function returns an invalid non-numeric job id", async () => {
-    mockInvoke.mockResolvedValueOnce({
-      data: { jobId: "not-a-number" },
-      error: null,
-    });
-
-    await expect(
-      startBuildJob({ project: makeProject(), buildProfile: "production", deps }),
-    ).rejects.toThrow(/positive numerische ID erwartet/i);
-  });
-
-  it("skips push when local and tracked remote signature are already in sync", async () => {
-    const project = makeProject();
-    const syncKey = repoSyncKey("k1w1-a0style/musik-player", "main");
-    const diagKey = diagnosticLastOkKeyForSelection({ linkedRepo: "k1w1-a0style/musik-player", linkedBranch: "main" });
-    const syncSig = computeProjectFilesSignature(getCanonicalProjectFilesForOps(project));
-    const readinessKey = diagnosticReadinessRecordKeyForSelection({
-      linkedRepo: "k1w1-a0style/musik-player",
-      linkedBranch: "main",
-    });
-    const readinessRecord = buildDiagnosticReadinessRecord({
-      repo: "k1w1-a0style/musik-player",
-      branch: "main",
-      projectFingerprint: computeDiagnosticProjectFingerprint(project.files),
-      diagnosticOk: true,
-      includePipelineChecks: true,
-      focusedModes: ["preview"],
-    });
-    mockGetItem.mockImplementation(async (key: string) => {
-      switch (key) {
-        case diagKey:
-        case readinessKey:
-          return key === readinessKey ? JSON.stringify(readinessRecord) : "true";
-        case STORAGE_KEYS.CI_LITE_LINT_OK:
-        case STORAGE_KEYS.CI_LITE_TYPECHECK_OK:
-          return "true";
-        case STORAGE_KEYS.CI_LITE_LAST_REPO:
-          return "k1w1-a0style/musik-player";
-        case STORAGE_KEYS.CI_LITE_LAST_BRANCH:
-          return "main";
-        case STORAGE_KEYS.CI_LITE_LAST_SHA:
-          return "1111111111111111111111111111111111111111";
-        case STORAGE_KEYS.CI_LITE_LAST_RUN_AT:
-          return String(Date.now());
-        case syncKey:
-          return syncSig;
-        default:
-          return null;
-      }
-    });
-
-    await startBuildJob({ project, buildProfile: "preview", deps });
-
-    expect(mockGitHub.pushFilesToRepo).not.toHaveBeenCalled();
-    expect(mockAutoFix.autoFixCIWorkflows).not.toHaveBeenCalled();
-    expect(mockInvoke).toHaveBeenCalledTimes(1);
-  });
-
-  it("blocks build conservatively when sync state is unknown", async () => {
-    const project = makeProject({ linkedBranch: "release" });
-    const diagKey = diagnosticLastOkKeyForSelection({ linkedRepo: "k1w1-a0style/musik-player", linkedBranch: "release" });
-    const readinessKey = diagnosticReadinessRecordKeyForSelection({
-      linkedRepo: "k1w1-a0style/musik-player",
-      linkedBranch: "release",
-    });
-    const readinessRecord = buildDiagnosticReadinessRecord({
-      repo: "k1w1-a0style/musik-player",
-      branch: "release",
-      projectFingerprint: computeDiagnosticProjectFingerprint(project.files),
-      diagnosticOk: true,
-      includePipelineChecks: true,
-      focusedModes: ["preview"],
-    });
-    mockGetItem.mockImplementation(async (key: string) => {
-      switch (key) {
-        case diagKey:
-        case readinessKey:
-          return key === readinessKey ? JSON.stringify(readinessRecord) : "true";
-        case STORAGE_KEYS.CI_LITE_LINT_OK:
-        case STORAGE_KEYS.CI_LITE_TYPECHECK_OK:
-          return "true";
-        case STORAGE_KEYS.CI_LITE_LAST_REPO:
-          return "k1w1-a0style/musik-player";
-        case STORAGE_KEYS.CI_LITE_LAST_BRANCH:
-          return "release";
-        case STORAGE_KEYS.CI_LITE_LAST_SHA:
-          return "1111111111111111111111111111111111111111";
-        case STORAGE_KEYS.CI_LITE_LAST_RUN_AT:
-          return String(Date.now());
-        default:
-          return null;
-      }
-    });
-
-    await expect(startBuildJob({ project, buildProfile: "preview", deps })).rejects.toThrow(/Sync-Status/i);
-    expect(mockGitHub.pushFilesToRepo).not.toHaveBeenCalled();
+  it("blocks if a local deletion is still present remotely after an upsert push", async () => {
+    await recordSync([makeProjectFile("obsolete.ts", "export {};")]);
+    mockCompare.mockResolvedValue({ ...comparison, remoteOnly: 1 });
+    await expect(startBuildJob({ project, deps })).rejects.toThrow(/vollständige Dateiabgleich/);
     expect(mockInvoke).not.toHaveBeenCalled();
   });
 
-  it("fails closed when raw source files contain conflicting canonical duplicates", async () => {
-    const project = makeProject({
-      files: [
-        makeProjectFile("src/App.tsx", "export default 1;"),
-        makeProjectFile("./src//App.tsx", "export default 2;"),
-      ],
-    });
-    const repo = "k1w1-a0style/musik-player";
-    const branch = "main";
-    const diagKey = diagnosticLastOkKeyForSelection({ linkedRepo: repo, linkedBranch: branch });
-    const readinessKey = diagnosticReadinessRecordKeyForSelection({
-      linkedRepo: repo,
-      linkedBranch: branch,
-    });
-    const syncKey = repoSyncKey(repo, branch);
-    const readinessRecord = buildDiagnosticReadinessRecord({
-      repo,
-      branch,
-      projectFingerprint: computeDiagnosticProjectFingerprint(project.files),
-      diagnosticOk: true,
-      includePipelineChecks: true,
-      focusedModes: ["preview"],
-    });
-    const syncSig = computeProjectFilesSignature(getCanonicalProjectFilesForOps(project));
-    mockGetItem.mockImplementation(async (key: string) => {
-      switch (key) {
-        case diagKey:
-        case readinessKey:
-          return key === readinessKey ? JSON.stringify(readinessRecord) : "true";
-        case STORAGE_KEYS.CI_LITE_LINT_OK:
-        case STORAGE_KEYS.CI_LITE_TYPECHECK_OK:
-          return "true";
-        case STORAGE_KEYS.CI_LITE_LAST_REPO:
-          return repo;
-        case STORAGE_KEYS.CI_LITE_LAST_BRANCH:
-          return branch;
-        case STORAGE_KEYS.CI_LITE_LAST_SHA:
-          return "1111111111111111111111111111111111111111";
-        case STORAGE_KEYS.CI_LITE_LAST_RUN_AT:
-          return String(Date.now());
-        case syncKey:
-          return syncSig;
-        default:
-          return null;
-      }
-    });
-
-    await expect(startBuildJob({ project, buildProfile: "preview", deps })).rejects.toThrow(/Sync-Status/i);
-    expect(mockGitHub.pushFilesToRepo).not.toHaveBeenCalled();
+  it("requires diagnostics for the same SHA as current CI", async () => {
+    await recordSync();
+    approvals(SHA_A, SHA_B);
+    await expect(startBuildJob({ project, deps })).rejects.toThrow(/diagnostic_not_green/);
     expect(mockInvoke).not.toHaveBeenCalled();
   });
 
-  it("blocks build when no session JWT is available", async () => {
-    mockSupabase.auth.getSession.mockResolvedValueOnce({ data: { session: null } });
+  it("does not dispatch if push fails", async () => {
+    await recordSync([makeProjectFile("app.json", "{\"old\":true}")]);
+    mockPush.mockRejectedValue(new Error("push failed"));
+    await expect(startBuildJob({ project, deps })).rejects.toThrow("push failed");
+    expect(mockInvoke).not.toHaveBeenCalled();
+  });
 
-    await expect(startBuildJob({ project: makeProject(), buildProfile: "preview", deps })).rejects.toThrow(
-      /Supabase-Anon-Key fehlt|Operator-Rolle|build_admin/i,
-    );
+  it("blocks an unknown sync baseline or a remotely changed branch", async () => {
+    await expect(startBuildJob({ project, deps })).rejects.toThrow(/Sync-Status/);
+    await recordSync();
+    mockGetBranchHead.mockResolvedValue(SHA_B);
+    await expect(startBuildJob({ project, deps })).rejects.toThrow(/Sync-Status/);
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(mockInvoke).not.toHaveBeenCalled();
+  });
+
+  it("rejects ambiguous canonical paths before remote operations", async () => {
+    const conflicting = { ...project, files: [
+      makeProjectFile("src/App.tsx", "export default 1;"), makeProjectFile("./src//App.tsx", "export default 2;"),
+    ] };
+    await expect(startBuildJob({ project: conflicting, deps })).rejects.toThrow(/widersprüchliche Pfade/);
+    expect(mockGetBranchHead).not.toHaveBeenCalled();
+    expect(mockInvoke).not.toHaveBeenCalled();
+  });
+
+  it("requires authorized credentials before a remote operation", async () => {
+    await recordSync();
+    mockGetSession.mockResolvedValue({ data: { session: null } });
+    await expect(startBuildJob({ project, deps })).rejects.toThrow(/build_admin/i);
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(mockInvoke).not.toHaveBeenCalled();
+  });
+
+  it("rejects malformed job IDs and a mismatched dispatch acknowledgement", async () => {
+    await recordSync();
+    mockInvoke.mockResolvedValueOnce({ data: { ok: true, jobId: "invalid", approved_commit_sha: SHA_A }, error: null });
+    await expect(startBuildJob({ project, deps })).rejects.toThrow(/positive numerische ID/);
+    mockInvoke.mockResolvedValueOnce({ data: { ok: true, jobId: 123, approved_commit_sha: SHA_B }, error: null });
+    await expect(startBuildJob({ project, deps })).rejects.toThrow(/freigegebenen Commit/);
+  });
+
+  it("stops a pending operation when the project changes", async () => {
+    await recordSync();
+    await expect(startBuildJob({ project, deps, isCurrentProject: () => false })).rejects.toThrow(/Auswahl wurde inzwischen geändert/);
     expect(mockInvoke).not.toHaveBeenCalled();
   });
 });

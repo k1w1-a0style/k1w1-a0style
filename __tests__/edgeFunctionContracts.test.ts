@@ -79,6 +79,8 @@ describe("edge function request contracts", () => {
       const res = validateTriggerBuildRequest({
         repo: "k1w1-a0style/musik-player",
         build_profile: "preview",
+        approvedCommitSha: "a".repeat(40),
+        requestId: "45b3ec4b-5c87-462d-9168-24098eb0a96a",
         ref: "dev",
       });
 
@@ -115,6 +117,8 @@ describe("edge function request contracts", () => {
         githubRepo: "k1w1-a0style/musik-player",
         buildProfile: "preview",
         branch: "  feature/hardening-589  ",
+        approvedCommitSha: "a".repeat(40),
+        requestId: "45b3ec4b-5c87-462d-9168-24098eb0a96a",
       });
 
       expect(res.ok).toBe(true);

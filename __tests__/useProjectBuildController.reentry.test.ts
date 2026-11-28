@@ -24,6 +24,7 @@ jest.mock("../hooks/useBuildStatus", () => ({
 }));
 
 jest.mock("../lib/buildHistoryStorage", () => ({
+  loadBuildHistory: jest.fn(async () => []),
   addBuildToHistory: (payload: any) => mockAddBuildToHistory(payload),
   updateBuildInHistory: (jobId: any, payload: any) => mockUpdateBuildInHistory(jobId, payload),
 }));

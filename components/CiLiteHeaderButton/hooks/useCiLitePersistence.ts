@@ -5,7 +5,7 @@ import { buildPersistCiLiteEntries, readPersistedCiLiteSelection, type Persisted
 import { getBranchHeadSha } from "../../../infra/github/githubService";
 import { logger } from "../../../lib/logger";
 import { runCleanupTask } from "../../../lib/safeCleanup";
-import { WORKFLOW_CI_LITE, type StepState } from "../types";
+import { WORKFLOW_CI_LITE } from "../types";
 
 type UseCiLitePersistenceHydrationParams = {
   githubRepo: string;
@@ -73,7 +73,6 @@ type UseCiLitePersistenceSnapshotParams = {
   targetRef: string | null;
   branch: string;
   jobId: string | null;
-  stepInfo: { lint: StepState; typecheck: StepState };
   artifactResult: {
     eslint_exit?: number;
     tsc_exit?: number;
@@ -91,7 +90,6 @@ export function useCiLitePersistenceSnapshot({
   targetRef,
   branch,
   jobId,
-  stepInfo,
   artifactResult,
 }: UseCiLitePersistenceSnapshotParams) {
   useEffect(() => {
@@ -99,12 +97,10 @@ export function useCiLitePersistenceSnapshot({
     if (runId == null || workflowRun.id !== runId) return;
     if (!githubRepo || !targetRef || targetRef.trim() !== branch.trim()) return;
 
-    const isSuccess = (workflowRun.conclusion || "").toLowerCase() === "success";
-    const lintOk = artifactResult ? artifactResult.eslint_exit === 0 : isSuccess || stepInfo.lint === "success";
-    const typeOk = artifactResult ? artifactResult.tsc_exit === 0 : isSuccess || stepInfo.typecheck === "success";
-    const sourceCommitSha = String(
-      artifactResult?.source_commit_sha || artifactResult?.source_sha || artifactResult?.github_sha || workflowRun?.head_sha || "",
-    ).trim();
+    const sourceCommitSha = artifactResult?.source_commit_sha?.trim() ?? "";
+    if (!/^[0-9a-f]{40}$/i.test(sourceCommitSha)) return;
+    const lintOk = artifactResult?.eslint_exit === 0;
+    const typeOk = artifactResult?.tsc_exit === 0;
 
     void runCleanupTask(
       () =>
@@ -116,6 +112,7 @@ export function useCiLitePersistenceSnapshot({
               repo: githubRepo,
               branch: (targetRef || branch || "").trim(),
               sha: sourceCommitSha,
+              checkoutVerified: true,
               runAtMs: Date.now(),
               workflowId,
               jobId,
@@ -128,5 +125,5 @@ export function useCiLitePersistenceSnapshot({
         ),
       "[CiLiteWorkflow] persist CI-Lite snapshot failed",
     );
-  }, [artifactResult, branch, githubRepo, jobId, runId, stepInfo.lint, stepInfo.typecheck, targetRef, workflowId, workflowRun]);
+  }, [artifactResult, branch, githubRepo, jobId, runId, targetRef, workflowId, workflowRun]);
 }

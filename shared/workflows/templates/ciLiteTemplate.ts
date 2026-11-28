@@ -40,19 +40,9 @@ jobs:
       WORKFLOW_VERSION: "${CI_LITE_WORKFLOW_VERSION}"
 
     steps:
-      - name: Determine target ref
-        id: target_ref
-        uses: ./.github/actions/determine-ref
-        with:
-          payload_branch: \${{ github.event.client_payload.branch || '' }}
-          payload_ref: \${{ github.event.client_payload.ref || '' }}
-          input_ref: \${{ inputs.ref || '' }}
-          github_ref_name: \${{ github.event_name != 'repository_dispatch' && github.ref_name || '' }}
-          default_ref: ""
-
       - name: Sanitize run metadata
         env:
-          RAW_TARGET_REF: \${{ steps.target_ref.outputs.checkout_ref }}
+          RAW_TARGET_REF: \${{ github.event.client_payload.ref || github.event.client_payload.branch || inputs.ref || '' }}
           RAW_TRIGGER_MODE: \${{ github.event_name }}
           RAW_JOB_ID: \${{ github.event.client_payload.job_id || inputs.job_id || '' }}
           RAW_SOURCE_WORKFLOW: \${{ github.event.client_payload.source_workflow || '' }}
@@ -69,10 +59,13 @@ jobs:
           SOURCE_RUN_ID=""
           SOURCE_SHA=""
 
-          if [[ "$RAW_TARGET_REF" =~ ^[A-Za-z0-9._/-]{1,120}$ ]] && [[ "$RAW_TARGET_REF" != -* ]]; then
+          if [[ "$RAW_TARGET_REF" =~ ^[0-9a-fA-F]{40}$ ]] || (
+            [[ "$RAW_TARGET_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$ ]] &&
+            [[ "$RAW_TARGET_REF" != refs/* ]] && git check-ref-format "refs/heads/$RAW_TARGET_REF" >/dev/null
+          ); then
             TARGET_REF="$RAW_TARGET_REF"
           else
-            echo "::error::Invalid TARGET_REF from determine-ref output"
+            echo "::error::Invalid explicit TARGET_REF"
             exit 1
           fi
 
@@ -266,6 +259,7 @@ jobs:
             "ref": "\${TARGET_REF:-}",
             "github_run_id": "\${GITHUB_RUN_ID}",
             "github_run_attempt": "\${GITHUB_RUN_ATTEMPT}",
+            "source_commit_sha": "$(git rev-parse HEAD)",
             "github_sha": "\${GITHUB_SHA}",
             "eslint_exit": $ESL,
             "tsc_exit": $TSC,

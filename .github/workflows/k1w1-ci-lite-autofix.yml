@@ -35,17 +35,9 @@ jobs:
       WORKFLOW_VERSION: "399"
 
     steps:
-      - name: Determine target branch
-        id: target_ref
-        uses: ./.github/actions/determine-ref
-        with:
-          input_ref: ${{ inputs.ref }}
-          github_ref_name: ""
-          default_ref: ""
-
       - name: Sanitize run metadata
         env:
-          RAW_TARGET_BRANCH: ${{ steps.target_ref.outputs.checkout_ref }}
+          RAW_TARGET_BRANCH: ${{ inputs.ref || '' }}
           RAW_JOB_ID: ${{ inputs.job_id || '' }}
         shell: bash
         run: |
@@ -54,10 +46,12 @@ jobs:
           TARGET_BRANCH=""
           JOB_ID=""
 
-          if [[ "$RAW_TARGET_BRANCH" =~ ^[A-Za-z0-9._/-]{1,120}$ ]] && [[ "$RAW_TARGET_BRANCH" != -* ]]; then
+          if [[ "$RAW_TARGET_BRANCH" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$ ]] &&
+            [[ ! "$RAW_TARGET_BRANCH" =~ ^[0-9a-fA-F]{40}$ ]] &&
+            [[ "$RAW_TARGET_BRANCH" != refs/* ]] && git check-ref-format "refs/heads/$RAW_TARGET_BRANCH" >/dev/null; then
             TARGET_BRANCH="$RAW_TARGET_BRANCH"
           else
-            echo "::error::Invalid TARGET_BRANCH from determine-ref output"
+            echo "::error::Invalid explicit TARGET_BRANCH"
             exit 1
           fi
 

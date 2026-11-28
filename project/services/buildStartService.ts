@@ -1,4 +1,5 @@
-import type { ProjectData, ProjectFile } from "../../shared/types/project";
+import type { ProjectData } from "../../shared/types/project";
+import { v4 as uuidv4 } from "uuid";
 // project/services/buildStartService.ts
 // Extracted from ProjectContext.startBuild to keep ProjectContext lean.
 // Behavior is intentionally kept the same.
@@ -7,10 +8,11 @@ import { ensureSupabaseClient } from "../../lib/supabase";
 import { logger } from "../../lib/logger";
 import {
   getWorkflowAdminKey,
-  pushFilesToRepo,
+  compareLocalFilesWithRepo,
+  getBranchHeadSha,
+  pushFilesToRepoAdvanced,
 } from "../../infra/github/githubService";
 import { SUPABASE_EDGE_FUNCTIONS } from "../../shared/constants/supabase";
-import { autoFixCIWorkflows } from "../../lib/diagnostics/ciAutoFix";
 import {
   getRepoSyncState,
   hasConflictingCanonicalFileVariants,
@@ -24,6 +26,7 @@ import {
   assertBuildReadiness as assertBuildReadinessContract,
   type BuildReadinessDeps,
   type BuildReadinessOptions,
+  type BuildReadinessOkResult,
 } from "../../lib/buildReadiness";
 
 // Invariant marker phrases for operator-provisioning contract checks:
@@ -38,6 +41,8 @@ export type StartBuildJobResult = {
   githubRepo: string;
   branch: string;
   buildProfile: StartBuildProfile;
+  sourceCommitSha: string;
+  dispatchStatus: "queued" | "dispatch_unknown";
 };
 
 type EdgeBuildInvokePayload = {
@@ -47,6 +52,8 @@ type EdgeBuildInvokePayload = {
   jobId?: unknown;
   job_id?: unknown;
   job?: { id?: unknown };
+  approvedCommitSha?: unknown;
+  dispatchStatus?: unknown;
 };
 
 type ParsedGitHubRepo = {
@@ -114,6 +121,8 @@ function asEdgeBuildInvokePayload(raw: unknown): EdgeBuildInvokePayload | null {
     jobId: obj.jobId,
     job_id: obj.job_id,
     job: job ? { id: job.id } : undefined,
+    approvedCommitSha: obj.approved_commit_sha,
+    dispatchStatus: obj.status,
   };
 }
 
@@ -121,68 +130,22 @@ export async function assertBuildReadiness(
   project: ProjectData,
   deps: BuildReadinessDeps = {},
   options: BuildReadinessOptions = {},
-): Promise<void> {
-  await assertBuildReadinessContract(project, deps, options);
-}
-
-async function pushProjectFilesOrAbortBuild(opts: {
-  githubRepo: string;
-  branch: string;
-  files: ProjectFile[];
-  storageSetItem?: (key: string, value: string) => Promise<void>;
-}): Promise<string> {
-  const { githubRepo, branch, files, storageSetItem } = opts;
-  const normalizedGithubRepo = normalizeGitHubRepoFullName(githubRepo);
-  const parsedRepo = parseStrictGitHubRepoFullName(normalizedGithubRepo);
-
-  // Defensive helper guard: this helper can still be reused independently of startBuildJob.
-  if (!parsedRepo) {
-    throw new Error('Kein GitHub-Repo verbunden. Bitte in "Connections" ein Repo verknuepfen.');
-  }
-
-  const { owner, repo } = parsedRepo;
-
-  if (owner && repo && files?.length) {
-    try {
-      await pushFilesToRepo(owner, repo, files, branch);
-    } catch (err) {
-      logger.warn("Build-Start abgebrochen: Push nach GitHub fehlgeschlagen.", {
-        owner,
-        repo,
-        branch,
-        err,
-      });
-      throw new Error(
-        "Build abgebrochen: Lokale Aenderungen konnten nicht erfolgreich ins Ziel-Repo gepusht werden.",
-      );
-    }
-  }
-
-  // Ensure required CI/EAS workflows exist in the linked repo.
-  // This app is an APK builder: the linked repo (e.g. "musik-player") is the *target project repo*.
-  // Workflows must live there so we can trigger them reliably.
-  try {
-    await autoFixCIWorkflows({ owner, repo, branch });
-  } catch (err) {
-    logger.warn("CI/EAS Workflows konnten nicht automatisch gesetzt werden", { err });
-  }
-
-  await markRepoSyncSignature({
-    linkedRepo: parsedRepo.fullName,
-    linkedBranch: branch,
-    files,
-    storageSetItem,
-  });
-
-  return branch;
+): Promise<BuildReadinessOkResult> {
+  return assertBuildReadinessContract(project, deps, options);
 }
 
 export async function startBuildJob(params: {
   project: ProjectData;
   buildProfile?: string;
   deps?: BuildReadinessDeps;
+  isCurrentProject?: () => boolean;
 }): Promise<StartBuildJobResult> {
   const { project, buildProfile, deps } = params;
+  const assertCurrentProject = () => {
+    if (params.isCurrentProject && !params.isCurrentProject()) {
+      throw new Error("Build blockiert: Das Projekt oder seine Auswahl wurde inzwischen geändert.");
+    }
+  };
   const sourceFiles = getSourceProjectFiles(project);
   const canonicalOpsFiles = getCanonicalProjectFilesForOps(project);
 
@@ -198,33 +161,13 @@ export async function startBuildJob(params: {
 
   const githubRepo = parsedRepo.fullName;
 
-  await assertBuildReadiness(project, deps, { projectFiles: canonicalOpsFiles });
-
-  // Repo/branch gating now comes from the centralized readiness contract above.
   const profile = normalizeProfile(buildProfile);
   const buildBranch = (project.linkedBranch ?? "").trim();
-
+  if (!buildBranch) {
+    await assertBuildReadiness(project, deps, { projectFiles: canonicalOpsFiles });
+  }
   if (hasConflictingCanonicalFileVariants(sourceFiles)) {
-    throw new Error("Build blockiert: Sync-Status lokal↔Repo ist unklar. Bitte zuerst explizit pushen und danach erneut starten.");
-  }
-
-  const syncState = await getRepoSyncState({
-    linkedRepo: githubRepo,
-    linkedBranch: buildBranch,
-    files: canonicalOpsFiles,
-    storageGetItem: deps?.storageGetItem,
-  });
-  if (syncState === "unknown") {
-    throw new Error("Build blockiert: Sync-Status lokal↔Repo ist unklar. Bitte zuerst explizit pushen und danach erneut starten.");
-  }
-
-  if (syncState === "out_of_sync") {
-    await pushProjectFilesOrAbortBuild({
-      githubRepo,
-      branch: buildBranch,
-      files: canonicalOpsFiles,
-      storageSetItem: deps?.storageSetItem,
-    });
+    throw new Error("Build blockiert: Der lokale Dateibestand enthält widersprüchliche Pfade.");
   }
 
   const supabase = await ensureSupabaseClient();
@@ -246,16 +189,72 @@ export async function startBuildJob(params: {
     throw new Error(buildOperatorPrecheckMessage({ action: "Build-Start", reason: "invalid_role" }));
   }
 
+  const readHead = deps?.getBranchHeadSha ?? getBranchHeadSha;
+  const readBuildBranchSha = async () => {
+    const sha = (await readHead(parsedRepo.owner, parsedRepo.repo, buildBranch)).trim().toLowerCase();
+    if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("Build blockiert: GitHub-Commit konnte nicht verifiziert werden.");
+    return sha;
+  };
+  const initialHead = await readBuildBranchSha();
+  const syncState = await getRepoSyncState({
+    linkedRepo: githubRepo,
+    linkedBranch: buildBranch,
+    projectId: project.id,
+    remoteHeadSha: initialHead,
+    files: canonicalOpsFiles,
+    storageGetItem: deps?.storageGetItem,
+  });
+  assertCurrentProject();
+
+  let finalHead = initialHead;
+  if (syncState === "out_of_sync") {
+    const pushed = await pushFilesToRepoAdvanced(parsedRepo.owner, parsedRepo.repo, canonicalOpsFiles, {
+      branch: buildBranch,
+      expectedHeadSha: initialHead,
+      assertContext: assertCurrentProject,
+    });
+    const comparison = await compareLocalFilesWithRepo({
+      owner: parsedRepo.owner, repo: parsedRepo.repo, branch: buildBranch,
+      localFiles: canonicalOpsFiles, maxLocalFiles: 200,
+    });
+    finalHead = comparison.remoteSha;
+    if (!pushed || pushed.commitSha !== finalHead) {
+      throw new Error("Build blockiert: Der Branch wurde während der Synchronisierung geändert.");
+    }
+    assertCurrentProject();
+    const fullSync = !comparison.isPartial && comparison.modified === 0 && comparison.localOnly === 0 && comparison.remoteOnly === 0;
+    await markRepoSyncSignature({
+      linkedRepo: githubRepo,
+      linkedBranch: buildBranch,
+      projectId: project.id,
+      remoteSha: finalHead,
+      partial: !fullSync,
+      files: canonicalOpsFiles,
+      storageSetItem: deps?.storageSetItem,
+    });
+    if (!fullSync) {
+      throw new Error("Build blockiert: Der vollständige Dateiabgleich nach dem Push fehlt.");
+    }
+  } else if (syncState !== "in_sync") {
+    throw new Error("Build blockiert: Sync-Status lokal↔Repo ist unklar. Bitte entsprechend abgleichen und erneut starten.");
+  }
+
+  const approval = await assertBuildReadiness(project, deps, {
+    projectFiles: canonicalOpsFiles,
+    expectedCommitSha: finalHead,
+  });
+  const approvedCommitSha = approval.snapshot.sha;
   const invokeOpts: { body: Record<string, string>; headers?: Record<string, string> } = {
-    body: { githubRepo, buildProfile: profile, branch: buildBranch },
+    body: { githubRepo, buildProfile: profile, branch: buildBranch, approvedCommitSha, requestId: uuidv4() },
     headers: await buildEdgeOwnerAuthHeaders({
       action: "Build-Start",
-      userJwt: accessToken,
+      userJwt: trimmedAdminKey && !hasLikelyAllowedOperatorRoleForUiPrecheck(accessToken) ? null : accessToken,
       adminKey: trimmedAdminKey || null,
       contentType: "application/json",
     }),
   };
 
+  assertCurrentProject();
   const { data, error } = await supabase.functions.invoke(
     SUPABASE_EDGE_FUNCTIONS.TRIGGER_EAS_BUILD,
     invokeOpts,
@@ -283,10 +282,15 @@ export async function startBuildJob(params: {
     );
   }
 
+  if (payload?.approvedCommitSha !== approvedCommitSha) {
+    throw new Error("Build-Antwort enthält keinen Nachweis für den freigegebenen Commit.");
+  }
   return {
     jobId,
     githubRepo,
     branch: buildBranch,
     buildProfile: profile,
+    sourceCommitSha: approvedCommitSha,
+    dispatchStatus: payload.dispatchStatus === "queued" || payload.dispatchStatus === "building" ? "queued" : "dispatch_unknown",
   };
 }

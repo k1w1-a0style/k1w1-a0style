@@ -65,6 +65,10 @@ on:
         required: false
         type: string
         default: "auto"
+      approved_commit_sha:
+        description: "Full approved SHA for app-dispatched builds"
+        type: string
+        default: ""
     secrets:
       EXPO_TOKEN:
         required: true
@@ -375,6 +379,7 @@ jobs:
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       K1W1_EDGE_ANDROID_KEYSTORE_EXPORT_ADMIN_KEY: ${{ secrets.K1W1_EDGE_ANDROID_KEYSTORE_EXPORT_ADMIN_KEY }}
       JOB_ID: ${{ inputs.job_id }}
+      APPROVED_SHA: ${{ inputs.approved_commit_sha }}
 
     steps:
       - name: Validate inputs
@@ -402,6 +407,11 @@ jobs:
             fi
           fi
 
+          if [ -n "$APPROVED_SHA" ] && { [ -z "$JOB_ID" ] || [ -z "${SUPABASE_URL:-}" ] || [ -z "${SUPABASE_SERVICE_ROLE_KEY:-}" ]; }; then
+            echo "::error::App-dispatched builds require Supabase credentials to claim the build reservation."
+            exit 1
+          fi
+
           echo "ARTIFACT_EXT=apk" >> "$GITHUB_ENV"
 
           if [ -z "${JOB_ID:-}" ]; then
@@ -421,6 +431,55 @@ jobs:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Verify approved checkout
+        if: env.APPROVED_SHA != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ ]] || [ "$(git rev-parse HEAD)" != "$APPROVED_SHA" ]; then
+            echo "::error::Checked-out commit differs from the approved build SHA."
+            exit 1
+          fi
+
+      - name: Update Build Status - Building
+        id: claim_build_job
+        if: env.has_job_id == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          TS="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          RUN_ID="${{ github.run_id }}"
+          PROFILE="${{ inputs.profile }}"
+          SOURCE_COMMIT_SHA="$(git rev-parse HEAD)"
+          JSON="$(node -e 'console.log(JSON.stringify({status:"building",build_profile:process.argv[1],github_run_id:process.argv[2],started_at:process.argv[3],source_commit_sha:process.argv[4]}))' "${PROFILE}" "${RUN_ID}" "${TS}" "${SOURCE_COMMIT_SHA}")"
+          if [ -n "$APPROVED_SHA" ]; then
+            if [[ ! "$JOB_ID" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::App build reservation requires a numeric job ID."
+              exit 1
+            fi
+            CLAIM_CUTOFF="$(date -u -d '15 minutes ago' +%Y-%m-%dT%H:%M:%SZ)"
+            JOB_QUERY="id=eq.${JOB_ID}&github_repo=eq.${GITHUB_REPOSITORY,,}&build_profile=eq.${PROFILE}&approved_commit_sha=eq.${APPROVED_SHA}&created_at=gt.${CLAIM_CUTOFF}&status=in.(dispatching,dispatch_unknown,queued)"
+            CLAIM="$(curl --fail --silent --show-error --max-time 20 \
+              -X PATCH "${SUPABASE_URL%/}/rest/v1/build_jobs?${JOB_QUERY}" \
+              -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+              -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+              -H "Content-Type: application/json" \
+              -H "Prefer: return=representation" \
+              -d "${JSON}")"
+            if ! node -e 'try { const rows=JSON.parse(process.argv[1]); process.exit(Array.isArray(rows) && rows.length === 1 ? 0 : 1); } catch { process.exit(1); }' "$CLAIM"; then
+              echo "::error::The build reservation is expired, invalid or already claimed."
+              exit 1
+            fi
+          else
+            curl --fail --silent --show-error --max-time 20 \
+              -X PATCH "${SUPABASE_URL%/}/rest/v1/build_jobs?id=eq.${JOB_ID}" \
+              -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+              -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+              -H "Content-Type: application/json" \
+              -H "Prefer: return=minimal" \
+              -d "${JSON}" || echo "::warning::Failed to update Supabase status (building)"
+          fi
 
       - name: Prepare build diagnostics dir
         shell: bash
@@ -731,18 +790,6 @@ jobs:
           set -euo pipefail
           node scripts/ci/writeAndroidSigningFilesFromExport.js < ci-logs/keystore-response.raw.json
 
-      - name: Update Build Status - Building
-        if: env.has_job_id == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          TS="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-          RUN_ID="${{ github.run_id }}"
-          PROFILE="${{ inputs.profile }}"
-          SOURCE_COMMIT_SHA="$(git rev-parse HEAD)"
-          JSON="$(node -e 'console.log(JSON.stringify({status:"building",build_profile:process.argv[1],github_run_id:process.argv[2],started_at:process.argv[3],source_commit_sha:process.argv[4]}))' "${PROFILE}" "${RUN_ID}" "${TS}" "${SOURCE_COMMIT_SHA}")"
-          curl --fail-with-body --silent --show-error             -X PATCH "${SUPABASE_URL%/}/rest/v1/build_jobs?id=eq.${JOB_ID}"             -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}"             -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}"             -H "Content-Type: application/json"             -H "Prefer: return=minimal"             -d "${JSON}"             || echo "::warning::Failed to update Supabase status (building)"
-
       - name: Run EAS Build (WAIT)
         id: eas
         shell: bash
@@ -750,6 +797,10 @@ jobs:
           set -euo pipefail
           PROFILE="${{ inputs.profile }}"
           PLATFORM="${{ inputs.platform }}"
+          if [ -n "$APPROVED_SHA" ] && ! git diff --quiet HEAD --; then
+            echo "::error::Tracked files changed after checkout. Synchronize and approve the repaired commit before building."
+            exit 1
+          fi
           echo "🚀 Starting EAS build (platform=${PLATFORM}, profile=${PROFILE}) with --wait..."
           BUILD_OUTPUT="$(eas build --platform "${PLATFORM}" --profile "${PROFILE}" --non-interactive --wait 2>&1)" || {
             CODE=$?
@@ -857,16 +908,29 @@ jobs:
           BUILD_URL="${{ steps.eas.outputs.build_url }}"
           SOURCE_COMMIT_SHA="$(git rev-parse HEAD)"
           JSON="$(node -e 'console.log(JSON.stringify({status:"completed",github_run_id:process.argv[1],eas_build_id:process.argv[2],build_url:(process.argv[3]||null),completed_at:process.argv[4],source_commit_sha:process.argv[5]}))' "${RUN_ID}" "${BUILD_ID}" "${BUILD_URL}" "${TS}" "${SOURCE_COMMIT_SHA}")"
-          curl --fail-with-body --silent --show-error             -X PATCH "${SUPABASE_URL%/}/rest/v1/build_jobs?id=eq.${JOB_ID}"             -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}"             -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}"             -H "Content-Type: application/json"             -H "Prefer: return=minimal"             -d "${JSON}"             || echo "::warning::Failed to update Supabase status (success)"
+          JOB_QUERY="id=eq.${JOB_ID}"
+          if [ -n "$APPROVED_SHA" ]; then
+            JOB_QUERY+="&github_run_id=eq.${RUN_ID}&approved_commit_sha=eq.${APPROVED_SHA}&status=eq.building"
+          fi
+          curl --fail --silent --show-error --max-time 20             -X PATCH "${SUPABASE_URL%/}/rest/v1/build_jobs?${JOB_QUERY}"             -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}"             -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}"             -H "Content-Type: application/json"             -H "Prefer: return=minimal"             -d "${JSON}"             || echo "::warning::Failed to update Supabase status (success)"
 
-      - name: Update Build Status - Failed
-        if: failure() && env.has_job_id == 'true'
+      - name: Update Build Status - Failed or Cancelled
+        if: (failure() || cancelled()) && env.has_job_id == 'true' && (env.APPROVED_SHA == '' || steps.claim_build_job.outcome == 'success')
+        env:
+          JOB_OUTCOME: ${{ cancelled() && 'cancelled' || 'error' }}
         shell: bash
         run: |
           set -euo pipefail
           TS="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
           RUN_ID="${{ github.run_id }}"
           ERR="Build failed. Check logs: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          SOURCE_COMMIT_SHA="$(git rev-parse HEAD)"
-          JSON="$(node -e 'console.log(JSON.stringify({status:"error",github_run_id:process.argv[1],error_message:process.argv[2],completed_at:process.argv[3],source_commit_sha:process.argv[4]}))' "${RUN_ID}" "${ERR}" "${TS}" "${SOURCE_COMMIT_SHA}")"
-          curl --fail-with-body --silent --show-error             -X PATCH "${SUPABASE_URL%/}/rest/v1/build_jobs?id=eq.${JOB_ID}"             -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}"             -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}"             -H "Content-Type: application/json"             -H "Prefer: return=minimal"             -d "${JSON}"             || echo "::warning::Failed to update Supabase status (failed)"
+          SOURCE_COMMIT_SHA="$(git rev-parse HEAD 2>/dev/null || true)"
+          if [ -n "$APPROVED_SHA" ] && [ "$SOURCE_COMMIT_SHA" != "$APPROVED_SHA" ]; then
+            SOURCE_COMMIT_SHA=""
+          fi
+          JSON="$(node -e 'console.log(JSON.stringify({status:process.env.JOB_OUTCOME,github_run_id:process.argv[1],error_message:process.argv[2],completed_at:process.argv[3],source_commit_sha:(process.argv[4]||null)}))' "${RUN_ID}" "${ERR}" "${TS}" "${SOURCE_COMMIT_SHA}")"
+          JOB_QUERY="id=eq.${JOB_ID}"
+          if [ -n "$APPROVED_SHA" ]; then
+            JOB_QUERY+="&github_run_id=eq.${RUN_ID}&approved_commit_sha=eq.${APPROVED_SHA}&status=eq.building"
+          fi
+          curl --fail --silent --show-error --max-time 20             -X PATCH "${SUPABASE_URL%/}/rest/v1/build_jobs?${JOB_QUERY}"             -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}"             -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}"             -H "Content-Type: application/json"             -H "Prefer: return=minimal"             -d "${JSON}"             || echo "::warning::Failed to update Supabase status (failed)"

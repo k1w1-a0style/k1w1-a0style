@@ -51,12 +51,14 @@ export const runBuildPipelineDiagnostics = async (
     owner: string;
     repo: string;
     branch?: string | null;
+    sourceCommitSha?: string;
   },
   deps: BuildPipelineDiagnosticsDeps = {},
 ) => {
   const d = { ...DEFAULT_BUILD_PIPELINE_DIAGNOSTICS_DEPS, ...deps };
-  const ref = safeTrim(params.branch);
-  if (!ref) throw new Error("Kein Branch ausgewählt.");
+  const branch = safeTrim(params.branch);
+  const ref = params.sourceCommitSha ?? branch;
+  if (!branch) throw new Error("Kein Branch ausgewählt.");
 
   const checks: DiagnosticCheck[] = [];
 
@@ -98,7 +100,7 @@ export const runBuildPipelineDiagnostics = async (
     hasAppConfigJs: fileFlags.hasAppConfigJs,
     hasAppConfigTs: fileFlags.hasAppConfigTs,
   });
-  addProjectIdCheck(checks, ref, projectId);
+  addProjectIdCheck(checks, branch, projectId);
 
   addWorkflowPresenceChecks(checks, {
     hasLinkWorkflow: fileFlags.hasLinkWorkflow,

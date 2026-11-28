@@ -21,6 +21,7 @@ export interface BuildStatusDetails {
   };
   raw?: unknown;
   errorMessage?: string;
+  dispatchUnconfirmed?: boolean;
   runId?: number | null;
   /** Exact commit SHA that the workflow checked out for this build job. */
   sourceCommitSha?: string | null;
@@ -34,6 +35,7 @@ export interface BuildHistoryEntry {
   id: string;
   jobId: string;
   repoName: string;
+  projectId?: string;
   branch?: string;
   status: BuildStatus;
   startedAt: string;

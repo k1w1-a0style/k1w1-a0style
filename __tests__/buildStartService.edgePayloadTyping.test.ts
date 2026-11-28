@@ -2,6 +2,7 @@ import type { ProjectData } from "../shared/types/project";
 import { buildDiagnosticReadinessRecord, computeDiagnosticProjectFingerprint } from "../lib/diagnosticReadinessRecord";
 import { diagnosticReadinessRecordKeyForSelection } from "../lib/storageKeys";
 
+const SHA = "0123456789abcdef0123456789abcdef01234567";
 const mockGetItem = jest.fn();
 const mockSetItem = jest.fn();
 const mockAssertBuildReadiness = jest.fn();
@@ -65,7 +66,7 @@ function makeProject(overrides: Partial<ProjectData> = {}): ProjectData {
 describe("buildStartService edge payload typing", () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockAssertBuildReadiness.mockResolvedValue(undefined);
+    mockAssertBuildReadiness.mockResolvedValue({ snapshot: { sha: SHA } });
     const now = Date.now();
     const project = makeProject();
     const readinessKey = diagnosticReadinessRecordKeyForSelection({
@@ -98,7 +99,7 @@ describe("buildStartService edge payload typing", () => {
   });
 
   it("maps nested job.id without any-casts", async () => {
-    mockInvoke.mockResolvedValue({ data: { job: { id: 777 } }, error: null });
+    mockInvoke.mockResolvedValue({ data: { job: { id: 777 }, approved_commit_sha: SHA }, error: null });
 
     await expect(startBuildJob({ project: makeProject(), buildProfile: "preview" })).resolves.toMatchObject({
       jobId: "777",

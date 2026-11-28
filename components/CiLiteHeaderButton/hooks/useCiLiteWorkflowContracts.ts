@@ -1,3 +1,4 @@
+import type { RepoSyncState } from "../../../lib/repoSyncOrchestration";
 import { buildOperatorPrecheckMessage } from "../../../lib/auth/operatorContract";
 
 export const splitRepoFullName = (
@@ -53,7 +54,7 @@ export const resolveCiLiteDispatchSelection = (params: {
 };
 
 export const resolveCiLiteSyncStateError = (
-  syncState: "in_sync" | "out_of_sync" | "unknown",
+  syncState: RepoSyncState,
 ): string | null => {
   if (syncState === "in_sync") return null;
   if (syncState === "out_of_sync") {

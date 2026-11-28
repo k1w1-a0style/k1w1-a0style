@@ -76,7 +76,8 @@ export function useDiagnosticRunController(params: DiagnosticRunControllerParams
 
   const runDiagnostics = useCallback<RunDiagnostics>(
     async (opts) => {
-      if (!projectRef.current) {
+      const runProject = projectRef.current;
+      if (!runProject) {
         Alert.alert("Kein Projekt", "Bitte zuerst ein Projekt laden.");
         return;
       }
@@ -89,6 +90,7 @@ export function useDiagnosticRunController(params: DiagnosticRunControllerParams
       const runScope = activeSelectionScopeRef.current;
       const isCurrentRun = () =>
         mountedRef.current &&
+        projectRef.current?.id === runProject.id &&
         diagnosticRunEpochRef.current === runEpoch &&
         activeSelectionScopeRef.current === runScope;
       const guardedSetResults = (nextResults: PreflightCheckResult[]) => {
@@ -102,6 +104,7 @@ export function useDiagnosticRunController(params: DiagnosticRunControllerParams
         includePipelineChecksValue: boolean;
         focusedProfiles: string[];
         runProjectFingerprint: string;
+        sourceCommitSha?: string;
       }) => {
         const hasPersistableSelection = Boolean(String(linkedRepo ?? "").trim() && String(linkedBranch ?? "").trim());
         if (!hasPersistableSelection) {
@@ -129,6 +132,7 @@ export function useDiagnosticRunController(params: DiagnosticRunControllerParams
           repo: linkedRepo ?? "",
           branch: linkedBranch ?? "",
           projectFingerprint: params.runProjectFingerprint,
+          sourceCommitSha: params.sourceCommitSha,
           diagnosticOk: params.diagnosticOk,
           includePipelineChecks: params.includePipelineChecksValue,
           focusedModes: params.focusedProfiles,
@@ -151,7 +155,7 @@ export function useDiagnosticRunController(params: DiagnosticRunControllerParams
       if (resetSelection) clearSelection();
       if (resetHistory) clearHistoryRef.current?.();
       setProgressStage("Checks starten…");
-      const runFilesSnapshot = getCanonicalProjectFilesForOps(projectRef.current).map((file) => ({
+      const runFilesSnapshot = getCanonicalProjectFilesForOps(runProject).map((file) => ({
         ...file,
         path: String(file?.path ?? ""),
         content: String(file?.content ?? ""),
@@ -182,10 +186,11 @@ export function useDiagnosticRunController(params: DiagnosticRunControllerParams
           setResults: guardedSetResults,
           setProgressStage: guardedSetProgressStage,
         });
-        await runPipelineChecks({
+        const sourceCommitSha = await runPipelineChecks({
           includePipelineChecks,
           linkedRepo,
           linkedBranch,
+          projectId: runProject.id,
           files: runFilesSnapshot,
           pipelineAppliesToFocus,
           all,
@@ -202,6 +207,7 @@ export function useDiagnosticRunController(params: DiagnosticRunControllerParams
           const hasFails = all.some((r) => r.status === "fail");
           await persistScopedReadiness({
             diagnosticOk: !hasFails,
+            sourceCommitSha,
             includePipelineChecksValue: includePipelineChecks,
             focusedProfiles,
             runProjectFingerprint,

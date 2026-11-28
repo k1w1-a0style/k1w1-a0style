@@ -58,6 +58,7 @@ TRIGGER_FLOW="supabase/functions/trigger-eas-build/flow.ts"
 TRIGGER_ROUTE_CORE="supabase/functions/trigger-eas-build/routeCore.ts"
 CHECK_EDGE="supabase/functions/check-eas-build/index.ts"
 CHECK_ROUTE_CORE="supabase/functions/check-eas-build/routeCore.ts"
+BUILD_ROUTE_AUTH="supabase/functions/_shared/buildRouteAuth.ts"
 ARTIFACT_EDGE="supabase/functions/github-run-artifact-json/index.ts"
 RUNS_EDGE="supabase/functions/github-workflow-runs/index.ts"
 LOGS_EDGE="supabase/functions/github-workflow-logs/index.ts"
@@ -102,24 +103,22 @@ KEYSTORE_EXPORT_CONFIG="supabase/functions/android-keystore-export/config.toml"
 KEYSTORE_GENERATE_LOCAL_CONFIG="supabase/functions/android-keystore-generate/config.toml"
 KEYSTORE_STATUS_LOCAL_CONFIG="supabase/functions/android-keystore-status/config.toml"
 
-for f in "$TRIGGER_EDGE" "$TRIGGER_FLOW" "$TRIGGER_ROUTE_CORE" "$CHECK_EDGE" "$CHECK_ROUTE_CORE" "$ARTIFACT_EDGE" "$RUNS_EDGE" "$LOGS_EDGE" "$KEYSTORE_EDGE" "$KEYSTORE_GENERATE_EDGE" "$KEYSTORE_STATUS_EDGE" "$DISPATCH_EDGE" "$K1W1_HANDLER_EDGE" "$SAVE_PREVIEW_EDGE" "$LEGACY_TEST_EDGE" "$GH_WORKFLOWS_INFRA" "$GH_FILES_INFRA" "$GH_FILES_GITDATA_INFRA" "$GH_FILES_SHARED_INFRA" "$GH_BRANCHOPS_INFRA" "$TRIGGER_WF" "$EAS_WF" "$EDGE_STATUS_DOC" "$BUILD_READINESS_DOC" "$RISK_HOTSPOTS_DOC" "$AUTH_SHARED" "$AUTH_SHARED_JWT" "$AUTH_SHARED_SCOPED" "$AUTH_SHARED_RUNTIME" "$AUTH_SHARED_ADMIN" "$WIZARD_HELPERS" "$WIZARD_HOOK" "$SIGNING_GATE" "$PREVIEW_HOOK" "$PREVIEW_CREATION_HELPER" "$CI_LITE_MODAL" "$BUILD_START_SERVICE" "$BUILD_POLLING_SERVICE" "$WORKFLOW_LOGS_HOOK" "$CI_LITE_WORKFLOW_HOOK" "$ROOT_CONFIG" "$CI_LITE_ENV_LOAD" "$CI_LITE_SMOKE" "$DEPLOY_SUPABASE_WF"; do
+for f in "$BUILD_ROUTE_AUTH" "$TRIGGER_EDGE" "$TRIGGER_FLOW" "$TRIGGER_ROUTE_CORE" "$CHECK_EDGE" "$CHECK_ROUTE_CORE" "$ARTIFACT_EDGE" "$RUNS_EDGE" "$LOGS_EDGE" "$KEYSTORE_EDGE" "$KEYSTORE_GENERATE_EDGE" "$KEYSTORE_STATUS_EDGE" "$DISPATCH_EDGE" "$K1W1_HANDLER_EDGE" "$SAVE_PREVIEW_EDGE" "$LEGACY_TEST_EDGE" "$GH_WORKFLOWS_INFRA" "$GH_FILES_INFRA" "$GH_FILES_GITDATA_INFRA" "$GH_FILES_SHARED_INFRA" "$GH_BRANCHOPS_INFRA" "$TRIGGER_WF" "$EAS_WF" "$EDGE_STATUS_DOC" "$BUILD_READINESS_DOC" "$RISK_HOTSPOTS_DOC" "$AUTH_SHARED" "$AUTH_SHARED_JWT" "$AUTH_SHARED_SCOPED" "$AUTH_SHARED_RUNTIME" "$AUTH_SHARED_ADMIN" "$WIZARD_HELPERS" "$WIZARD_HOOK" "$SIGNING_GATE" "$PREVIEW_HOOK" "$PREVIEW_CREATION_HELPER" "$CI_LITE_MODAL" "$BUILD_START_SERVICE" "$BUILD_POLLING_SERVICE" "$WORKFLOW_LOGS_HOOK" "$CI_LITE_WORKFLOW_HOOK" "$ROOT_CONFIG" "$CI_LITE_ENV_LOAD" "$CI_LITE_SMOKE" "$DEPLOY_SUPABASE_WF"; do
   require_file "$f"
 done
 
-require_fixed "$TRIGGER_FLOW" 'event_type: "trigger-eas-build"'
-require_fixed "$TRIGGER_FLOW" 'job_id: inserted.id'
+require_fixed "$TRIGGER_FLOW" 'event_type: "trigger-eas-build-pinned"'
+require_fixed "$TRIGGER_FLOW" 'job_id: reservation.id'
 require_fixed "$TRIGGER_FLOW" 'build_profile: input.buildProfile'
 require_fixed "$TRIGGER_FLOW" 'buildProfile: input.buildProfile'
 require_fixed "$TRIGGER_FLOW" 'resolveDispatchRef'
-require_fixed "$TRIGGER_FLOW" 'ref: resolveDispatchRef(input.branch, sourceCommitSha)'
-require_fixed "$TRIGGER_ROUTE_CORE" 'branch,'
-require_fixed "$TRIGGER_FLOW" 'source_commit_sha: sourceCommitSha'
-require_fixed "$TRIGGER_FLOW" 'buildDispatchFailurePatch({ statusCode: dispatch.status, sourceCommitSha })'
-require_fixed "$TRIGGER_ROUTE_CORE" 'isAllowedGitRef,'
-require_fixed "$TRIGGER_ROUTE_CORE" 'if (!isAllowedGitRef(branch)) {'
+require_fixed "$TRIGGER_FLOW" 'resolveDispatchRef(input.approvedCommitSha)'
+require_fixed "$TRIGGER_FLOW" 'source_commit_sha: ref'
+require_fixed "$TRIGGER_FLOW" 'buildDispatchFailurePatch({ statusCode: dispatch.status })'
+require_fixed "$TRIGGER_ROUTE_CORE" 'if (!isAllowedGithubRepo(githubRepo) || !isAllowedGitRef(branch)) {'
 require_fixed "$TRIGGER_ROUTE_CORE" 'runTriggerBuildFlow'
-require_pattern "$TRIGGER_ROUTE_CORE" 'require(ScopedEdgeAuth|OwnerOrJwtAuth)\(req,\s*\{'
-require_pattern "$CHECK_ROUTE_CORE" 'requireScopedEdgeAuth\(req,\s*\{'
+require_fixed "$TRIGGER_ROUTE_CORE" 'requireBuildRouteAuth(req, "trigger-eas-build")'
+require_fixed "$CHECK_ROUTE_CORE" 'requireBuildRouteAuth(req, "check-eas-build")'
 require_pattern "$ARTIFACT_EDGE" 'requireScopedEdgeAuth\(req,\s*\{'
 require_pattern "$RUNS_EDGE" 'require(ScopedEdgeAuth|OwnerOrJwtAuth)\(req,\s*\{'
 require_pattern "$LOGS_EDGE" 'require(ScopedEdgeAuth|OwnerOrJwtAuth)\(req,\s*\{'
@@ -128,10 +127,9 @@ require_pattern "$KEYSTORE_GENERATE_EDGE" 'requireOwnerOrJwtAuth\(req,\s*\{'
 require_pattern "$KEYSTORE_STATUS_EDGE" 'requireOwnerOrJwtAuth\(req,\s*\{'
 require_pattern "$DISPATCH_EDGE" 'require(ScopedEdgeAuth|OwnerOrJwtAuth)\(req,\s*\{'
 
-require_fixed "$TRIGGER_ROUTE_CORE" 'adminSecretEnv: "K1W1_EDGE_WORKFLOW_ADMIN_KEY"'
-require_fixed "$TRIGGER_ROUTE_CORE" 'requireOwnerOrJwtAuth(req, {'
-require_fixed "$CHECK_ROUTE_CORE" 'adminSecretEnv: "K1W1_EDGE_WORKFLOW_ADMIN_KEY"'
-require_fixed "$CHECK_ROUTE_CORE" 'requireWorkflowOperatorJwtRoleWithVerifiedActor(req, "check-eas-build")'
+require_fixed "$BUILD_ROUTE_AUTH" 'adminSecretEnv: "K1W1_EDGE_WORKFLOW_ADMIN_KEY"'
+require_fixed "$BUILD_ROUTE_AUTH" 'requireOwnerOrJwtAuth(req, {'
+require_fixed "$BUILD_ROUTE_AUTH" 'requireJwtRoleWithVerifiedActor: requireWorkflowOperatorJwtRoleWithVerifiedActor'
 require_fixed "$ARTIFACT_EDGE" 'adminSecretEnv: "K1W1_EDGE_WORKFLOW_ADMIN_KEY"'
 require_fixed "$ARTIFACT_EDGE" 'requireWorkflowOperatorJwtRole(req, "github-run-artifact-json")'
 require_fixed "$RUNS_EDGE" 'adminSecretEnv: "K1W1_EDGE_WORKFLOW_ADMIN_KEY"'
@@ -179,7 +177,7 @@ forbid_fixed "$K1W1_HANDLER_EDGE" 'adminSecretEnv: "K1W1_EDGE_ADMIN_KEY"'
 forbid_fixed "$K1W1_HANDLER_EDGE" 'x-k1w1-admin-key'
 require_fixed "$SAVE_PREVIEW_EDGE" 'requireOwnerOrJwtAuth(req, {'
 forbid_fixed "$SAVE_PREVIEW_EDGE" 'requireScopedEdgeAuth(req, {'
-require_fixed "$SAVE_PREVIEW_EDGE" 'guard: await requireVerifiedJwt(request, scope)'
+require_fixed "$SAVE_PREVIEW_EDGE" 'requireJwtRoleWithVerifiedActor: requireVerifiedJwtWithActor'
 require_pattern "$LEGACY_TEST_EDGE" 'requireScopedEdgeAuth\(req,\s*\{'
 require_fixed "$LEGACY_TEST_EDGE" 'scope: "test"'
 require_fixed "$LEGACY_TEST_EDGE" 'adminSecretEnv: "K1W1_EDGE_ADMIN_KEY"'
@@ -273,7 +271,7 @@ require_fixed "$EAS_WF" '/functions/v1/android-keystore-export'
 require_fixed "$EAS_WF" 'K1W1_EDGE_ANDROID_KEYSTORE_EXPORT_ADMIN_KEY'
 require_fixed "$EAS_WF" 'status:"building"'
 require_fixed "$EAS_WF" 'status:"completed"'
-require_fixed "$EAS_WF" 'status:"error"'
+require_fixed "$EAS_WF" 'status:process.env.JOB_OUTCOME'
 require_fixed "$EAS_WF" 'source_commit_sha'
 require_fixed "$EAS_WF" 'build_url:(process.argv[3]||null)'
 
@@ -298,7 +296,7 @@ require_fixed "$LOGS_EDGE" 'truncated,'
 
 require_fixed "$GH_WORKFLOWS_INFRA" 'if (!targetRef) throw new Error("Explicit branch/ref is required.");'
 forbid_fixed "$GH_WORKFLOWS_INFRA" 'ref = "main"'
-require_pattern "$GH_FILES_GITDATA_INFRA" "resolveTargetBranch\(owner, repo, options\?\.branch\)"
+require_fixed "$GH_FILES_GITDATA_INFRA" 'if (!targetBranch) throw new Error("Explicit branch/ref is required.");'
 require_pattern "$GH_FILES_SHARED_INFRA" "throw new Error\(\"Explicit branch/ref is required\.\"\);"
 forbid_fixed "$GH_FILES_GITDATA_INFRA" 'targetBranch = "main"'
 forbid_fixed "$GH_FILES_GITDATA_INFRA" '|| "main"'

@@ -1,6 +1,7 @@
 import { makeProjectData } from "./helpers/projectTestHelpers";
 import { getCanonicalProjectFilesForOps } from "../lib/getMaterializedProjectFiles";
 
+const SHA = "a".repeat(40);
 const mockGetItem = jest.fn();
 const mockAssertBuildReadiness = jest.fn();
 const mockInvoke = jest.fn();
@@ -20,7 +21,8 @@ jest.doMock(require.resolve("../lib/buildReadiness"), () => {
 
 jest.doMock(require.resolve("../infra/github/githubService"), () => ({
   getWorkflowAdminKey: jest.fn(async () => "adminkey"),
-  pushFilesToRepo: jest.fn(),
+  getBranchHeadSha: jest.fn(async () => SHA),
+  pushFilesToRepoAdvanced: jest.fn(),
 }));
 
 jest.doMock(require.resolve("../lib/diagnostics/ciAutoFix"), () => ({
@@ -65,10 +67,10 @@ describe("startBuildJob readiness contract integration", () => {
       new Error("ci_lite_sha_mismatch: Repo/Branch wurden seit dem letzten CI-Lite-Run geaendert (SHA-Mismatch)"),
     );
     mockGetRepoSyncState.mockResolvedValue("in_sync");
-    mockInvoke.mockResolvedValue({ data: { jobId: 42 }, error: null });
+    mockInvoke.mockResolvedValue({ data: { jobId: 42, approved_commit_sha: SHA }, error: null });
   });
 
-  it("delegates build gating to the centralized readiness contract before sync or dispatch", async () => {
+  it("delegates build gating to the centralized readiness contract for the selected sync head before dispatch", async () => {
     const project = makeProject();
 
     await expect(startBuildJob({ project, buildProfile: "preview" })).rejects.toThrow(
@@ -80,14 +82,15 @@ describe("startBuildJob readiness contract integration", () => {
       {},
       expect.objectContaining({
         projectFiles: expect.any(Array),
+        expectedCommitSha: SHA,
       }),
     );
-    expect(mockGetRepoSyncState).not.toHaveBeenCalled();
+    expect(mockGetRepoSyncState).toHaveBeenCalled();
     expect(mockInvoke).not.toHaveBeenCalled();
   });
 
   it("continues with sync and dispatch after the centralized readiness contract resolves", async () => {
-    mockAssertBuildReadiness.mockResolvedValue(undefined);
+    mockAssertBuildReadiness.mockResolvedValue({ snapshot: { sha: SHA } });
     const project = makeProject({ linkedRepo: " owner/repo ", linkedBranch: "main" });
     const canonicalFiles = getCanonicalProjectFilesForOps(project);
 
@@ -103,11 +106,14 @@ describe("startBuildJob readiness contract integration", () => {
       {},
       expect.objectContaining({
         projectFiles: expect.any(Array),
+        expectedCommitSha: SHA,
       }),
     );
     expect(mockGetRepoSyncState).toHaveBeenCalledWith({
       linkedRepo: "owner/repo",
       linkedBranch: "main",
+      projectId: project.id,
+      remoteHeadSha: SHA,
       files: canonicalFiles,
       storageGetItem: undefined,
     });
@@ -123,7 +129,7 @@ describe("startBuildJob readiness contract integration", () => {
     "owner/ repo",
     "owner/repo?",
   ])("rejects invalid linkedRepo early before readiness checks (%s)", async (linkedRepo) => {
-    mockAssertBuildReadiness.mockResolvedValue(undefined);
+    mockAssertBuildReadiness.mockResolvedValue({ snapshot: { sha: SHA } });
     const project = makeProject({ linkedRepo, linkedBranch: "main" });
 
     await expect(startBuildJob({ project, buildProfile: "preview" })).rejects.toThrow(

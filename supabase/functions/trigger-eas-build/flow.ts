@@ -1,89 +1,75 @@
 import { buildDispatchFailurePatch, resolveDispatchRef } from "../_shared/buildJobConsistency.ts";
 
-export type TriggerBuildFlowInput = {
+type BuildRequest = {
   githubRepo: string;
   buildProfile: "development" | "preview" | "production";
   branch: string;
+  approvedCommitSha: string;
+  requestId: string;
 };
 
 export type TriggerBuildFlowDeps = {
   resolveCommitSha: (githubRepo: string, branch: string) => Promise<string | null>;
-  insertBuildJob: (row: {
-    github_repo: string;
-    build_profile: string;
-    branch: string;
-    source_commit_sha: string | null;
-  }) => Promise<{ id: number }>;
+  reserveBuildJob: (input: BuildRequest) => Promise<{ id: number; status: string; created: boolean }>;
   dispatchBuild: (params: {
     githubRepo: string;
     payload: Record<string, unknown>;
   }) => Promise<{ ok: boolean; status: number; bodyText: string }>;
-  patchBuildJobOnDispatchFailure: (id: number, patch: Record<string, unknown>) => Promise<void>;
+  finishDispatch: (id: number, patch: Record<string, unknown>) => Promise<void>;
 };
 
+type TriggerBuildFlowResult =
+  | { ok: true; jobId: number; status: string }
+  | { ok: false; status: number; error: string };
+
 export async function runTriggerBuildFlow(
-  input: TriggerBuildFlowInput,
+  input: BuildRequest,
   deps: TriggerBuildFlowDeps,
-): Promise<
-  | {
-      ok: true;
-      jobId: number;
-      sourceCommitSha: string | null;
-      payload: Record<string, unknown>;
-    }
-  | {
-      ok: false;
-      jobId: number;
-      sourceCommitSha: string | null;
-      status: number;
-      bodyText: string;
-    }
-> {
-  const sourceCommitSha = await deps.resolveCommitSha(input.githubRepo, input.branch);
-  const inserted = await deps.insertBuildJob({
-    github_repo: input.githubRepo,
-    build_profile: input.buildProfile,
-    branch: input.branch,
-    source_commit_sha: sourceCommitSha,
-  });
+): Promise<TriggerBuildFlowResult> {
+  const ref = resolveDispatchRef(input.approvedCommitSha);
+  const head = await deps.resolveCommitSha(input.githubRepo, input.branch);
+  if (!head) return { ok: false, status: 502, error: "GitHub branch could not be verified" };
+  if (head.toLowerCase() !== ref) {
+    return { ok: false, status: 409, error: "GitHub branch changed after build approval" };
+  }
+
+  const reservation = await deps.reserveBuildJob(input);
+  if (!reservation.created) return { ok: true, jobId: reservation.id, status: reservation.status };
 
   const payload = {
-    event_type: "trigger-eas-build",
+    event_type: "trigger-eas-build-pinned",
     client_payload: {
       github_repo: input.githubRepo,
       repo: input.githubRepo,
       branch: input.branch,
-      ref: resolveDispatchRef(input.branch, sourceCommitSha),
+      ref,
       build_profile: input.buildProfile,
       buildProfile: input.buildProfile,
-      job_id: inserted.id,
-      source_commit_sha: sourceCommitSha,
+      job_id: reservation.id,
+      source_commit_sha: ref,
+      strict_lockfile: "true",
     },
   };
 
-  const dispatch = await deps.dispatchBuild({
-    githubRepo: input.githubRepo,
-    payload,
-  });
-
-  if (!dispatch.ok) {
-    await deps.patchBuildJobOnDispatchFailure(
-      inserted.id,
-      buildDispatchFailurePatch({ statusCode: dispatch.status, sourceCommitSha }),
-    );
-    return {
-      ok: false,
-      jobId: inserted.id,
-      sourceCommitSha,
-      status: dispatch.status,
-      bodyText: dispatch.bodyText,
-    };
+  let dispatch: Awaited<ReturnType<TriggerBuildFlowDeps["dispatchBuild"]>> | null = null;
+  try {
+    dispatch = await deps.dispatchBuild({ githubRepo: input.githubRepo, payload });
+  } catch {
+    // A transport failure leaves acceptance unknown and must not trigger another dispatch.
+  }
+  if (dispatch && !dispatch.ok && dispatch.status >= 400 && dispatch.status < 500 && dispatch.status !== 408) {
+    await deps.finishDispatch(reservation.id, buildDispatchFailurePatch({ statusCode: dispatch.status }));
+    return { ok: false, status: 502, error: "GitHub dispatch rejected" };
   }
 
-  return {
-    ok: true,
-    jobId: inserted.id,
-    sourceCommitSha,
-    payload,
-  };
+  const status = dispatch?.ok ? "queued" : "dispatch_unknown";
+  try {
+    await deps.finishDispatch(reservation.id, {
+      status,
+      error_message: status === "dispatch_unknown" ? "GitHub dispatch acceptance could not be verified." : null,
+    });
+  } catch {
+    return { ok: true, jobId: reservation.id, status: "dispatch_unknown" };
+  }
+  return { ok: true, jobId: reservation.id, status };
 }

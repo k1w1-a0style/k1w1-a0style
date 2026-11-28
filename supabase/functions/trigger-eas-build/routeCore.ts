@@ -3,8 +3,6 @@ import {
   getRequestRateLimitSubject,
   getServiceRoleKey,
   getSupabaseUrl,
-  requireWorkflowOperatorJwtRoleWithVerifiedActor,
-  requireOwnerOrJwtAuth,
   rateLimit,
   requireDurableRateLimit,
 } from "../_shared/auth.ts";
@@ -16,18 +14,28 @@ import {
 import {
   getGithubToken,
   isAllowedGitRef,
+  isAllowedGithubRepo,
 } from "../_shared/github.ts";
-import { sanitizeErrorText, sanitizeGitHubFailure } from "../_shared/errorSanitization.ts";
+import { requireBuildRouteAuth } from "../_shared/buildRouteAuth.ts";
+import { sanitizeErrorText } from "../_shared/errorSanitization.ts";
 import { runTriggerBuildFlow } from "./flow.ts";
 
+type DbResult<T> = { data: T | null; error: { code?: string } | null };
+type LookupQuery = {
+  eq(field: string, value: string): LookupQuery;
+  in(field: string, values: string[]): LookupQuery;
+  maybeSingle(): PromiseLike<DbResult<Record<string, unknown>>>;
+};
+type UpdateQuery = {
+  eq(field: string, value: string | number): UpdateQuery;
+} & PromiseLike<DbResult<unknown>>;
 type SupabaseClientContract = {
-  from: (table: string) => {
-    insert: (row: Record<string, unknown>) => {
-      select: (columns: string) => {
-        single: () => Promise<{ data: Record<string, unknown>; error: { message?: string } | null }>;
-      };
+  from(table: string): {
+    insert(row: Record<string, unknown>): {
+      select(columns: string): { single(): PromiseLike<DbResult<Record<string, unknown>>> };
     };
-    update: (patch: Record<string, unknown>) => { eq: (field: string, id: number) => PromiseLike<unknown> };
+    select(columns: string): LookupQuery;
+    update(patch: Record<string, unknown>): UpdateQuery;
   };
 };
 
@@ -55,13 +63,11 @@ export async function handleTriggerEasBuildRequest(
   if (cors) return cors;
 
   try {
-    const auth = await requireOwnerOrJwtAuth(req, {
-      scope: "trigger-eas-build",
-      adminSecretEnv: "K1W1_EDGE_WORKFLOW_ADMIN_KEY",
-      requireJwtRoleWithVerifiedActor: requireWorkflowOperatorJwtRoleWithVerifiedActor,
-    });
+    const auth = await requireBuildRouteAuth(req, "trigger-eas-build");
     if (auth.guard) return auth.guard;
-    const rateLimitSubject = getRequestRateLimitSubject(req, auth.actor);
+    const actor = auth.actor;
+    if (!actor) return errorResponse("Unauthorized", req, 401);
+    const rateLimitSubject = getRequestRateLimitSubject(req, actor, { preferActor: true });
 
     const durableRl = await requireDurableRateLimit(req, {
       scope: "trigger-eas-build",
@@ -82,48 +88,64 @@ export async function handleTriggerEasBuildRequest(
       return errorResponse("Invalid request", req, 400, validation.errors);
     }
 
+    const { githubRepo: rawRepo, buildProfile, branch, approvedCommitSha, requestId } = validation.data!;
+    const githubRepo = rawRepo.toLowerCase();
+    if (!isAllowedGithubRepo(githubRepo) || !isAllowedGitRef(branch)) {
+      return errorResponse("Repository or branch is not allowed", req, 403);
+    }
     const supabaseUrl = getSupabaseUrl();
     const serviceRoleKey = getServiceRoleKey(req);
-    const GITHUB_TOKEN = getGithubToken();
-    if (!supabaseUrl || !serviceRoleKey || !GITHUB_TOKEN) {
-      return errorResponse("Missing required server env", req, 500, {
-        SUPABASE_URL: !!supabaseUrl,
-        SERVICE_ROLE: !!serviceRoleKey,
-        GITHUB_TOKEN: !!GITHUB_TOKEN,
-      });
+    if (!supabaseUrl || !serviceRoleKey || !getGithubToken()) {
+      return errorResponse("Missing required server env", req, 500);
     }
 
     const supabase = deps.createSupabaseClient(supabaseUrl, serviceRoleKey);
-    const { githubRepo, buildProfile, branch } = validation.data!;
-
-    if (!isAllowedGitRef(branch)) {
-      return errorResponse("branch/ref not allowed", req, 403, { branch });
-    }
-
+    const selection = {
+      owner_actor: actor,
+      github_repo: githubRepo,
+      build_profile: buildProfile,
+      branch,
+      approved_commit_sha: approvedCommitSha,
+    };
     const flow = await runTriggerBuildFlow(
-      { githubRepo, buildProfile, branch },
+      { githubRepo, buildProfile, branch, approvedCommitSha, requestId },
       {
-        resolveCommitSha: async (repoName, branchName) => await deps.resolveCommitShaBestEffort(repoName, branchName),
-        insertBuildJob: async (row) => {
-          const insertRes = await supabase.from("build_jobs").insert({ status: "queued", ...row }).select("id").single();
-          if (insertRes.error) throw new Error(`insert_failed:${sanitizeErrorText(insertRes.error.message)}`);
-          const insertedId = Number(insertRes.data.id);
-          if (!Number.isFinite(insertedId) || insertedId <= 0) {
-            throw new Error("insert_failed:invalid_job_id");
+        resolveCommitSha: deps.resolveCommitShaBestEffort,
+        reserveBuildJob: async () => {
+          const table = supabase.from("build_jobs");
+          let result = await table.insert({
+            ...selection,
+            request_id: requestId,
+            status: "dispatching",
+          }).select("id,status").single();
+          const created = !result.error;
+          if (result.error?.code === "23505") {
+            const bySelection = () => table.select("id,status")
+              .eq("owner_actor", actor)
+              .eq("github_repo", githubRepo)
+              .eq("branch", branch)
+              .eq("build_profile", buildProfile)
+              .eq("approved_commit_sha", approvedCommitSha);
+            result = await bySelection().eq("request_id", requestId).maybeSingle();
+            if (!result.data && !result.error) {
+              result = await bySelection().in("status", ["dispatching", "dispatch_unknown", "queued", "building"]).maybeSingle();
+            }
           }
-          return { id: insertedId };
+          const jobId = Number(result.data?.id);
+          if (result.error || !Number.isSafeInteger(jobId) || jobId <= 0 || typeof result.data?.status !== "string") {
+            throw new Error("Build job reservation could not be verified");
+          }
+          return { id: jobId, status: result.data.status, created };
         },
-        dispatchBuild: async ({ githubRepo: repoName, payload }) => await deps.githubDispatch({ githubRepo: repoName, payload }),
-        patchBuildJobOnDispatchFailure: async (id, patch) => {
-          await supabase.from("build_jobs").update(patch).eq("id", id);
+        dispatchBuild: deps.githubDispatch,
+        finishDispatch: async (id, patch) => {
+          const result = await supabase.from("build_jobs").update(patch).eq("id", id).eq("status", "dispatching");
+          if (result.error) throw new Error("Build dispatch status could not be saved");
         },
       },
     );
 
-    if (flow.ok === false) {
-      const failedResponse = new Response(flow.bodyText, { status: flow.status });
-      return errorResponse("GitHub dispatch failed", req, 502, sanitizeGitHubFailure(failedResponse, flow.bodyText));
-    }
+    if (flow.ok === false) return errorResponse(flow.error, req, flow.status);
 
     return jsonResponse({
       ok: true,
@@ -131,7 +153,8 @@ export async function handleTriggerEasBuildRequest(
       githubRepo,
       branch,
       buildProfile,
-      source_commit_sha: flow.sourceCommitSha,
+      approved_commit_sha: approvedCommitSha,
+      status: flow.status,
     }, req, 200);
   } catch (e: unknown) {
     return errorResponse("Unexpected error", req, 500, {

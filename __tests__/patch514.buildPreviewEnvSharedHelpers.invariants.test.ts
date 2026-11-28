@@ -70,7 +70,7 @@ describe("patch514 build/preview env helper hygiene invariants", () => {
     expect(read(triggerRouteCore)).toContain("isAllowedGitRef");
     expect(read(triggerRouteCore)).toContain("const supabaseUrl = getSupabaseUrl();");
     expect(read(triggerRouteCore)).toContain("const serviceRoleKey = getServiceRoleKey(req);");
-    expect(read(triggerRouteCore)).toContain("const GITHUB_TOKEN = getGithubToken();");
+    expect(read(triggerRouteCore)).toContain("getGithubToken()");
 
     expect(read(sharedGithub)).toContain('import { getRuntimeEnv } from "./auth.ts";');
     expect(read(sharedGithub)).toContain("export function isAllowedGitRef(");
@@ -94,13 +94,13 @@ describe("patch514 build/preview env helper hygiene invariants", () => {
   });
 
   it("keeps build/preview guard contracts on the existing paths", () => {
-    expect(read(checkRouteCore)).toContain("requireScopedEdgeAuth(req, {");
-    expect(read(triggerRouteCore)).toContain("requireOwnerOrJwtAuth(req, {");
-    expect(read(savePreviewIndex)).toContain('guard: await requireVerifiedJwt(request, scope)');
+    expect(read(checkRouteCore)).toContain('requireBuildRouteAuth(req, "check-eas-build")');
+    expect(read(triggerRouteCore)).toContain('requireBuildRouteAuth(req, "trigger-eas-build")');
+    expect(read(savePreviewIndex)).toContain('requireJwtRoleWithVerifiedActor: requireVerifiedJwtWithActor');
     expect(read(savePreviewIndex)).not.toContain("requireScopedEdgeAuth(req, {");
     expect(read(savePreviewIndex)).not.toContain('adminSecretEnv: "K1W1_EDGE_ADMIN_KEY"');
     expect(read(previewHelpers)).toContain(
-      "export { getRequestClientIp, getRequestRateLimitSubject, rateLimit, requireDurableRateLimit, sanitizeErrorText };",
+      "export { getRequestRateLimitSubject, rateLimit, requireDurableRateLimit };",
     );
   });
 

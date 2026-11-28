@@ -6,6 +6,7 @@ import type { ProjectFile } from "../../../shared/types/project";
 import type { PreflightCheckResult } from "../../../lib/diagnostics/preflightTypes";
 import { runPreflightChecksProgressive } from "../../../lib/diagnostics/preflightRunner";
 import { runBuildPipelineDiagnostics } from "../../../lib/diagnostics/buildPipelineDiagnostics";
+import { getBranchHeadSha } from "../../../infra/github/githubService";
 import { parseOwnerRepo } from "../../../lib/diagnostics/ciAutoFix";
 import { getRepoSyncState } from "../../../lib/repoSyncOrchestration";
 import { getDiagnosticUiErrorMessage } from "./diagnosticErrorHelpers";
@@ -86,6 +87,7 @@ export async function runPipelineChecks(params: {
   linkedRepo: string;
   linkedBranch?: string;
   files: ProjectFile[];
+  projectId?: string;
   pipelineAppliesToFocus: (id: string) => boolean;
   all: PreflightCheckResult[];
   mountedRef: MutableRefObject<boolean>;
@@ -97,6 +99,7 @@ export async function runPipelineChecks(params: {
     linkedRepo,
     linkedBranch,
     files,
+    projectId,
     pipelineAppliesToFocus,
     all,
     mountedRef,
@@ -109,36 +112,41 @@ export async function runPipelineChecks(params: {
   const branch = (linkedBranch || "").trim();
   if (!branch) return;
 
-  const syncState = await getRepoSyncState({
-    linkedRepo,
-    linkedBranch: branch,
-    files,
-  });
-  if (syncState !== "in_sync") {
-    all.push({
-      id: "pipeline::repoSyncRequired",
-      title: "Pipeline Diagnostics",
-      severity: "high",
-      status: "fail",
-      message:
-        syncState === "out_of_sync"
-          ? "Pipeline-Checks blockiert: Lokale Änderungen sind noch nicht zum gewählten Repo/Branch gepusht."
-          : "Pipeline-Checks blockiert: Sync-Status lokal↔Repo ist unklar. Bitte zuerst explizit pushen.",
-    });
-    if (mountedRef.current) setResults([...all]);
-    return;
-  }
-
   try {
     if (!mountedRef.current) return;
-    if (mountedRef.current) setProgressStage("Checks: pipeline (GitHub/EAS)…");
+    const sourceCommitSha = (await getBranchHeadSha(parsed.owner, parsed.repo, branch)).trim().toLowerCase();
+    if (!/^[0-9a-f]{40}$/.test(sourceCommitSha)) {
+      throw new Error("Pipeline-Diagnostics: Der GitHub-Commit konnte nicht verifiziert werden.");
+    }
 
+    const syncState = await getRepoSyncState({
+      linkedRepo,
+      linkedBranch: branch,
+      projectId,
+      remoteHeadSha: sourceCommitSha,
+      files,
+    });
+    if (syncState !== "in_sync") {
+      all.push({
+        id: "pipeline::repoSyncRequired",
+        title: "Pipeline Diagnostics",
+        severity: "high",
+        status: "fail",
+        message:
+          syncState === "out_of_sync"
+            ? "Pipeline-Checks blockiert: Lokale Änderungen sind noch nicht zum gewählten Repo/Branch gepusht."
+            : "Pipeline-Checks blockiert: Bitte Projekt und Repo abgleichen.",
+      });
+      if (mountedRef.current) setResults([...all]);
+      return;
+    }
+    if (mountedRef.current) setProgressStage("Checks: pipeline (GitHub/EAS)…");
     const { checks } = await runBuildPipelineDiagnostics({
       owner: parsed.owner,
       repo: parsed.repo,
       branch,
+      sourceCommitSha,
     });
-
     if (!mountedRef.current) return;
 
     const pipelineResults: PreflightCheckResult[] = checks
@@ -166,6 +174,7 @@ export async function runPipelineChecks(params: {
 
     all.push(...pipelineResults);
     if (mountedRef.current) setResults([...all]);
+    return sourceCommitSha;
   } catch (e: unknown) {
     if (!mountedRef.current) return;
 

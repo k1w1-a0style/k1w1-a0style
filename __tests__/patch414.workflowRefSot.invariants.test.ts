@@ -277,14 +277,14 @@ describe("Patch 414 workflow ref SoT invariants", () => {
     expect(infraTemplates).toContain("managedWorkflowTemplates");
     expect(edgeTemplates).toContain("missing_workflow");
     expect(edgeTemplates).not.toContain("managedWorkflowTemplates");
-    expect(autofix).toContain("- name: Determine target branch");
-    expect(autofix).toContain("RAW_TARGET_BRANCH: ${{ steps.target_ref.outputs.checkout_ref }}");
+    expect(autofix).toContain("- name: Sanitize run metadata");
+    expect(autofix).toContain("RAW_TARGET_BRANCH: ${{ inputs.ref || '' }}");
     expect(autofix).toContain("printf 'TARGET_BRANCH=%s\\n' \"$TARGET_BRANCH\"");
     expect(autofix).not.toContain("inputs.ref || github.ref_name");
 
     for (const src of [sharedAutofix]) {
-      expect(src).toContain("- name: Determine target branch");
-      expect(src).toContain("RAW_TARGET_BRANCH: \\${{ steps.target_ref.outputs.checkout_ref }}");
+      expect(src).toContain("- name: Sanitize run metadata");
+      expect(src).toContain("RAW_TARGET_BRANCH: \\${{ inputs.ref || '' }}");
       expect(src).toContain("printf 'TARGET_BRANCH=%s\\n' \"$TARGET_BRANCH\"");
       expect(src).not.toContain("inputs.ref || github.ref_name");
     }

@@ -4,7 +4,7 @@ import { v4 as uuidv4 } from "uuid";
 import { startBuildJob } from "../../project/services/buildStartService";
 import { useBuildStatus } from "../../hooks/useBuildStatus";
 import { logger } from "../../lib/logger";
-import { addBuildToHistory, updateBuildInHistory } from "../../lib/buildHistoryStorage";
+import { addBuildToHistory, loadBuildHistory, updateBuildInHistory } from "../../lib/buildHistoryStorage";
 import {
   createBuildErrorState,
   createBuildPollingAbortState,
@@ -25,11 +25,41 @@ import {
 import type { ProjectBuildControllerInput } from "./projectContext.contracts";
 
 export function useProjectBuildController({ projectData }: ProjectBuildControllerInput) {
+  const latestProjectRef = useRef(projectData);
+  latestProjectRef.current = projectData;
   const [currentBuild, setCurrentBuild] = useState<CurrentBuildState | null>(null);
   const currentBuildRef = useRef<CurrentBuildState | null>(null);
   const buildStartInFlightRef = useRef(false);
   currentBuildRef.current = currentBuild;
   const activeBuildSelectionRef = useRef<BuildSelectionSnapshot | null>(null);
+
+  const projectId = projectData?.id;
+  const linkedRepo = projectData?.linkedRepo;
+  const linkedBranch = projectData?.linkedBranch;
+  useEffect(() => {
+    if (!projectId || !linkedRepo || !linkedBranch) return;
+    let cancelled = false;
+    void loadBuildHistory().then((entries) => {
+      if (cancelled || buildStartInFlightRef.current || currentBuildRef.current?.jobId) return;
+      const entry = entries.find((item) =>
+        item.projectId === projectId && item.repoName === linkedRepo && item.branch === linkedBranch &&
+        (item.status === "queued" || item.status === "building"),
+      );
+      if (!entry) return;
+      activeBuildSelectionRef.current = {
+        jobId: entry.jobId, repoName: entry.repoName, branch: entry.branch, buildProfile: entry.buildProfile,
+      };
+      setCurrentBuild({
+        ...createBuildQueuedStateAfterStart({
+          previous: null, jobId: entry.jobId, githubRepo: linkedRepo, branch: linkedBranch,
+          buildProfile: entry.buildProfile ?? "preview", nowIso: new Date().toISOString(),
+        }),
+        status: entry.status,
+        startedAt: entry.startedAt,
+      });
+    }).catch((error: unknown) => logger.warn("Build-Historie konnte nicht wiederaufgenommen werden.", { error }));
+    return () => { cancelled = true; };
+  }, [projectId, linkedRepo, linkedBranch]);
 
   const activeJobId = currentBuild?.jobId ?? null;
   const buildPoll = useBuildStatus(activeJobId, {
@@ -75,6 +105,7 @@ export function useProjectBuildController({ projectData }: ProjectBuildControlle
   }, [activeJobId, buildPoll.details, buildPoll.lastError, buildPoll.status]);
 
   useEffect(() => {
+    if (buildPoll.lastError) return;
     const pollDetails = buildPoll.details;
     const nextHistoryUpdate = resolveBuildHistoryPollUpdate({
       activeJobId,
@@ -91,7 +122,7 @@ export function useProjectBuildController({ projectData }: ProjectBuildControlle
     runBuildHistoryBestEffort("update", () =>
       updateBuildInHistory(activeJobId, nextHistoryUpdate.update),
     );
-  }, [activeJobId, buildPoll.details, buildPoll.status, runBuildHistoryBestEffort]);
+  }, [activeJobId, buildPoll.details, buildPoll.lastError, buildPoll.status, runBuildHistoryBestEffort]);
 
   const startBuild = useCallback(
     async (buildProfile?: string) => {
@@ -133,6 +164,7 @@ export function useProjectBuildController({ projectData }: ProjectBuildControlle
         const started = await startBuildJob({
           project: pd,
           buildProfile: profile,
+          isCurrentProject: () => latestProjectRef.current === pd,
         });
 
         const jobId = started.jobId;
@@ -152,6 +184,7 @@ export function useProjectBuildController({ projectData }: ProjectBuildControlle
             githubRepo: githubRepoResolved,
             branch: branchResolved,
             buildProfile: profile,
+            dispatchStatus: started.dispatchStatus,
             nowIso: new Date().toISOString(),
           }),
         );
@@ -161,6 +194,7 @@ export function useProjectBuildController({ projectData }: ProjectBuildControlle
             id: uuidv4(),
             jobId,
             repoName: githubRepoResolved,
+            projectId: pd.id,
             branch: branchResolved,
             status: "queued",
             startedAt,

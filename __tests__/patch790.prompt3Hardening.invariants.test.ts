@@ -27,13 +27,15 @@ describe("patch790 prompt-3 hardening invariants", () => {
     }
 
     expect(ciLite).toContain("RAW_JOB_ID: ${{ github.event.client_payload.job_id || inputs.job_id || '' }}");
-    expect(ciLite).toContain("RAW_TARGET_REF: ${{ steps.target_ref.outputs.checkout_ref }}");
+    expect(ciLite).toContain("RAW_TARGET_REF: ${{ github.event.client_payload.ref || github.event.client_payload.branch || inputs.ref || '' }}");
     expect(ciLite).toContain("RAW_TRIGGER_MODE: ${{ github.event_name }}");
-    expect(ciLite).toContain("Invalid TARGET_REF from determine-ref output");
+    expect(ciLite).toContain("Invalid explicit TARGET_REF");
     expect(ciLite).toContain("Invalid trigger mode");
+    expect(ciLite).toContain('git check-ref-format "refs/heads/$RAW_TARGET_REF"');
+    expect(autofix).toContain('git check-ref-format "refs/heads/$RAW_TARGET_BRANCH"');
     expect(autofix).toContain("RAW_JOB_ID: ${{ inputs.job_id || '' }}");
-    expect(autofix).toContain("RAW_TARGET_BRANCH: ${{ steps.target_ref.outputs.checkout_ref }}");
-    expect(autofix).toContain("Invalid TARGET_BRANCH from determine-ref output");
+    expect(autofix).toContain("RAW_TARGET_BRANCH: ${{ inputs.ref || '' }}");
+    expect(autofix).toContain("Invalid explicit TARGET_BRANCH");
   });
 
   it("keeps workflow dispatch path fail-closed to an allowlisted workflow set", () => {

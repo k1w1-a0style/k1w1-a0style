@@ -11,6 +11,7 @@ import {
   getGithubToken,
   GITHUB_API_BASE,
   isAllowedGitRef,
+  isAllowedGithubRepo,
 } from "../_shared/github.ts";
 import { fetchWithTimeout } from "../_shared/fetchWithTimeout.ts";
 import { sanitizeErrorText, sanitizeGitHubFailure } from "../_shared/errorSanitization.ts";
@@ -225,6 +226,7 @@ Deno.serve(async (req) => {
     if (!val.ok) return errorResponse("Invalid request", req, 400, (val as { ok: false; errors: unknown }).errors);
 
     const { githubRepo, workflow, ref, inputs } = val.data!;
+    if (!isAllowedGithubRepo(githubRepo)) return errorResponse("Repository not allowed", req, 403);
     const token = getGithubToken().trim();
 
     if (!token) {

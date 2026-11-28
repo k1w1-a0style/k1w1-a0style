@@ -48,7 +48,6 @@ export function useBuildStatus(
   const isMountedRef = useRef(true);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isRequestPendingRef = useRef(false);
-  const latestDetailsRef = useRef<BuildStatusDetails | null>(null);
   const statusRef = useRef<BuildStatus>("idle");
   const callbacksRef = useRef<UseBuildStatusCallbacks | undefined>(callbacks);
   const pollingStartedAtRef = useRef<number | null>(null);
@@ -65,35 +64,6 @@ export function useBuildStatus(
   useEffect(() => {
     callbacksRef.current = callbacks;
   }, [callbacks]);
-
-  const buildFailureDetails = useCallback(
-    (statusOverride: BuildStatus = "error"): BuildStatusDetails | null => {
-      if (latestDetailsRef.current) {
-        return { ...latestDetailsRef.current, status: statusOverride };
-      }
-
-      if (!jobIdFromScreen) return null;
-
-      return {
-        jobId: jobIdFromScreen,
-        status: statusOverride,
-        urls: undefined,
-        raw: null,
-        runId: null,
-      };
-    },
-    [jobIdFromScreen],
-  );
-
-  const notifyFailure = useCallback(
-    (statusOverride: BuildStatus = "error") => {
-      const failureDetails = buildFailureDetails(statusOverride);
-      if (failureDetails) {
-        callbacksRef.current?.onFailed?.(failureDetails);
-      }
-    },
-    [buildFailureDetails],
-  );
 
   const poll = useCallback(async (generation: number) => {
     if (!jobIdFromScreen) return;
@@ -129,7 +99,6 @@ export function useBuildStatus(
           statusRef.current = "error";
           setStatus("error");
           clearPollTimer();
-          notifyFailure("error");
           return;
         }
 
@@ -140,8 +109,7 @@ export function useBuildStatus(
           if (!hasAlertedRef.current) {
             hasAlertedRef.current = true;
             callbacksRef.current?.onMaxErrors?.(errorMsg, MAX_ERRORS);
-            notifyFailure("error");
-          }
+            }
         } else {
           shouldScheduleNext = true;
         }
@@ -159,7 +127,6 @@ export function useBuildStatus(
 
       const newDetails: BuildStatusDetails = result.details;
       setDetails(newDetails);
-      latestDetailsRef.current = newDetails;
 
       logger.debug("[useBuildStatus] ✅ Status:", mapped);
 
@@ -199,7 +166,6 @@ export function useBuildStatus(
         if (!hasAlertedRef.current) {
           hasAlertedRef.current = true;
           callbacksRef.current?.onMaxErrors?.(errorMsg, MAX_ERRORS);
-          notifyFailure("error");
         }
       } else {
         shouldScheduleNext = true;
@@ -215,7 +181,7 @@ export function useBuildStatus(
         scheduleNextPollRef.current?.(nextErrorCount);
       }
     }
-  }, [clearPollTimer, jobIdFromScreen, notifyFailure]);
+  }, [clearPollTimer, jobIdFromScreen]);
 
   const scheduleNextPoll = useCallback((errorCountOverride?: number) => {
     if (!jobIdFromScreen || !isMountedRef.current || isFinalStatus(statusRef.current)) return;
@@ -246,7 +212,6 @@ export function useBuildStatus(
       statusRef.current = "idle";
       setStatus("idle");
       setDetails(null);
-      latestDetailsRef.current = null;
       setLastError(null);
       errorCountRef.current = 0;
       setErrorCount(0);
@@ -262,13 +227,11 @@ export function useBuildStatus(
     statusRef.current = "idle";
     setStatus("idle");
     setDetails(null);
-    latestDetailsRef.current = null;
     setLastError(null);
     errorCountRef.current = 0;
     setErrorCount(0);
     hasAlertedRef.current = false;
     isRequestPendingRef.current = false;
-    latestDetailsRef.current = null;
     pollingStartedAtRef.current = Date.now();
 
     poll(generation).catch(() => undefined);
@@ -279,7 +242,8 @@ export function useBuildStatus(
         return;
       }
 
-      if (jobIdFromScreen && !timerRef.current && !isFinalStatus(statusRef.current)) {
+      if (jobIdFromScreen && !timerRef.current && (!isFinalStatus(statusRef.current) || errorCountRef.current > 0)) {
+        errorCountRef.current = 0;
         poll(pollGenerationRef.current).catch(() => undefined);
       }
     });

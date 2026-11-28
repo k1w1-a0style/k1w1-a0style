@@ -29,12 +29,13 @@ export function readOperatorRoleClaimForUiPrecheck(token: string | null | undefi
   try {
     const payload = JSON.parse(payloadText) as Record<string, unknown>;
     const roleFromRoot = typeof payload.role === "string" ? payload.role : null;
-    if (roleFromRoot) return roleFromRoot;
     const appMeta =
       payload.app_metadata && typeof payload.app_metadata === "object"
         ? (payload.app_metadata as Record<string, unknown>)
         : null;
-    return appMeta && typeof appMeta.role === "string" ? appMeta.role : null;
+    const appRole = appMeta && typeof appMeta.role === "string" ? appMeta.role : null;
+    if (roleFromRoot === "authenticated" && appRole === "build_admin") return appRole;
+    return roleFromRoot ?? appRole;
   } catch {
     return null;
   }

@@ -54,11 +54,11 @@ describe("Patch 417 CI utility workflow ref SoT invariants", () => {
     expect(ciCore).not.toContain('ref: ${{ inputs.ref || github.ref }}');
     expect(ciCore).toContain('Coverage (summary, non-blocking)');
     expect(ciCore).toContain('continue-on-error: true');
-    expect(ciCore).toContain('npm run test:coverage -- --coverageReporters=text-summary --watchAll=false');
+    expect(ciCore).toContain('npm run test:coverage -- --coverageReporters=text-summary --watchAll=false --maxWorkers=2');
 
     expect(ci).toContain('required: true');
     expect(ci).not.toContain('default: ""');
-    expect(ci).toContain("ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref }}");
+    expect(ci).toContain("ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.sha }}");
     expect(ci).toContain("group: ci-${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref }}");
     expect(ci).not.toContain('group: ci-${{ github.ref }}');
     expect(ci).not.toContain("inputs.ref != '' && inputs.ref || github.ref");
@@ -139,8 +139,8 @@ describe("Patch 417 CI utility workflow ref SoT invariants", () => {
     expect(managed).toContain("github.head_ref");
     expect(managed).toContain("github.event.repository.default_branch");
     expect(managed).toContain("workflow_dispatch' && inputs.ref || github.ref");
-    expect(managed).toContain('default_ref: ""');
-    expect(managed).toContain("github.event_name != 'repository_dispatch' && github.ref_name || ''");
+    expect(managed).toContain("github.event.client_payload.ref || github.event.client_payload.branch || inputs.ref || ''");
+    expect(managed).toContain("forbid_fixed .github/workflows/k1w1-ci-lite.yml 'github.ref_name'");
     expect(managed).toContain("github.event_name == 'repository_dispatch' && '' || github.ref_name");
     expect(managed).toContain("github.event.client_payload.branch || github.event.client_payload.ref || inputs.ref || github.ref_name");
     expect(managed).toContain("k1w1-ci-lite-\\${{ github.event.client_payload.branch || github.event.client_payload.ref || inputs.ref || github.ref_name }}");

@@ -40,6 +40,7 @@ export type PersistedCiLiteSnapshot = {
   repo: string;
   branch: string;
   sha: string;
+  checkoutVerified?: boolean;
   runAtMs: number;
   workflowId: string;
   jobId: string | null;
@@ -145,6 +146,7 @@ function parseSnapshotRecord(parsed: Record<string, unknown>): ParsedSnapshotRes
       repo,
       branch,
       sha,
+      ...(parsed.checkoutVerified === true ? { checkoutVerified: true } : {}),
       runAtMs,
       workflowId,
       jobId,
@@ -339,6 +341,7 @@ export function buildPersistCiLiteEntries(params: {
   const normalizedSnapshot: PersistedCiLiteSnapshot = {
     repo: normalizeRepo(snapshot.repo),
     branch: normalizeBranch(snapshot.branch),
+    ...(snapshot.checkoutVerified === true ? { checkoutVerified: true } : {}),
     sha: String(snapshot.sha ?? "").trim().toLowerCase(),
     runAtMs: Number(snapshot.runAtMs ?? ""),
     workflowId: String(snapshot.workflowId ?? "").trim() || CI_LITE_WORKFLOW_ID,

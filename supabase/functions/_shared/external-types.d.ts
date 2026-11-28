@@ -13,6 +13,7 @@ declare module "@supabase/supabase-js" {
     extends PromiseLike<SupabaseResponseLike<unknown>> {
     select(columns?: string): SupabaseQueryBuilderLike;
     eq(column: string, value: unknown): SupabaseQueryBuilderLike;
+    in(column: string, values: readonly unknown[]): SupabaseQueryBuilderLike;
     insert(values: unknown): SupabaseQueryBuilderLike;
     update(values: unknown): SupabaseQueryBuilderLike;
     upsert(values: unknown, options?: unknown): SupabaseQueryBuilderLike;

@@ -5,6 +5,7 @@
 // - Normalizes HTTP and JSON-parse errors into a simple result type.
 // - Network/timeout errors are thrown (so callers can handle retry/backoff).
 
+import { hasLikelyAllowedOperatorRoleForUiPrecheck } from "../../lib/auth/operatorJwt";
 import { getWorkflowAdminKey } from "../../infra/github/githubService";
 import { fetchWithTimeout as sharedFetchWithTimeout } from "../../lib/network/fetchWithTimeout";
 import { mapBuildStatus } from "../../lib/buildStatusMapper";
@@ -112,7 +113,7 @@ export async function pollBuildStatusOnce(
     method: "POST",
     headers: await buildEdgeOwnerAuthHeaders({
       action: "Build-Status",
-      userJwt: accessToken,
+      userJwt: trimmedAdminKey && !hasLikelyAllowedOperatorRoleForUiPrecheck(accessToken) ? null : accessToken,
       adminKey: trimmedAdminKey || null,
       contentType: "application/json",
     }),
@@ -223,6 +224,7 @@ export async function pollBuildStatusOnce(
     runId: runId ?? null,
     sourceCommitSha,
     errorMessage: errorMessage ?? undefined,
+    dispatchUnconfirmed: rawStatus === "dispatching" || rawStatus === "dispatch_unknown",
   };
 
   return {

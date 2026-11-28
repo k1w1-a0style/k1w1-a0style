@@ -7,6 +7,7 @@ export type DiagnosticReadinessRecord = {
   repo: string;
   branch: string;
   projectFingerprint: string;
+  sourceCommitSha?: string;
   diagnosticOk: boolean;
   includePipelineChecks: boolean;
   focusedModes: string[];
@@ -20,6 +21,7 @@ export const buildDiagnosticReadinessRecord = (params: {
   repo: string;
   branch: string;
   projectFingerprint: string;
+  sourceCommitSha?: string;
   diagnosticOk: boolean;
   includePipelineChecks: boolean;
   focusedModes: string[];
@@ -29,6 +31,9 @@ export const buildDiagnosticReadinessRecord = (params: {
   repo: String(params.repo).trim().toLowerCase(),
   branch: String(params.branch).trim(),
   projectFingerprint: String(params.projectFingerprint ?? "").trim(),
+  sourceCommitSha: /^[0-9a-f]{40}$/i.test(params.sourceCommitSha ?? "")
+    ? params.sourceCommitSha?.toLowerCase()
+    : undefined,
   diagnosticOk: Boolean(params.diagnosticOk),
   includePipelineChecks: Boolean(params.includePipelineChecks),
   focusedModes: Array.from(
@@ -52,6 +57,7 @@ export const parseDiagnosticReadinessRecord = (
       repo,
       branch,
       projectFingerprint,
+      sourceCommitSha: typeof parsed.sourceCommitSha === "string" ? parsed.sourceCommitSha : undefined,
       diagnosticOk: parsed.diagnosticOk === true,
       includePipelineChecks: parsed.includePipelineChecks === true,
       focusedModes: Array.isArray(parsed.focusedModes) ? parsed.focusedModes : [],

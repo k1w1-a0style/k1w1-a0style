@@ -18,7 +18,6 @@ export const createBuildPollingAbortState = (params: {
   const base: CurrentBuildState = params.previous ?? { status: "error" };
   return {
     ...base,
-    status: "error",
     message: `🛑 Polling abgebrochen (zu viele Fehler). Letzter Fehler: ${params.lastError}`,
     lastUpdatedAt: params.nowIso,
   };
@@ -47,9 +46,12 @@ export const createBuildQueuedStateAfterStart = (params: {
   branch: string;
   buildProfile: string;
   nowIso: string;
+  dispatchStatus?: "queued" | "dispatch_unknown";
 }): CurrentBuildState => ({
   status: "queued",
-  message: "✅ Build gestartet. Warte auf GitHub Actions…",
+  message: params.dispatchStatus === "dispatch_unknown"
+    ? "Build-Anfrage erfasst. GitHub-Start wird noch geprüft…"
+    : "✅ Build gestartet. Warte auf GitHub Actions…",
   jobId: params.jobId,
   githubRepo: params.githubRepo,
   branch: params.branch,

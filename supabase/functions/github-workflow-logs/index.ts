@@ -1,3 +1,4 @@
+import { isAllowedGithubRepo } from "../_shared/github.ts";
 // supabase/functions/github-workflow-logs/index.ts
 // REFACTORED: helpers → helpers.ts
 
@@ -84,6 +85,7 @@ Deno.serve(async (req) => {
     }
 
     const normalizedGithubRepo = `${repoObj.owner}/${repoObj.repo}`;
+    if (!isAllowedGithubRepo(normalizedGithubRepo)) return jsonErr(req, "Repository not allowed", {}, 403);
 
     const runIdRaw =
       asNumber(body.runId) ??

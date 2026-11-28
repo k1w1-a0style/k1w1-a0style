@@ -1,3 +1,4 @@
+import { getCanonicalProjectFilesForOps } from "../../../lib/getMaterializedProjectFiles";
 // components/CiLiteHeaderButton/hooks/useCiLiteWorkflow.ts
 // Public CI-Lite facade hook (orchestrates dispatch, run-lookup, artifact-fetch, and persistence helpers).
 
@@ -39,6 +40,7 @@ import {
   BUILD_ADMIN_FAIL_CLOSED_NOTE,
   BUILD_ADMIN_PROVISIONING_NOTE,
   BUILD_ADMIN_SERVER_CALLER_NOTE,
+  type CiLiteArtifactResult,
 } from "./ciLiteWorkflow.contracts";
 
 export function useCiLiteWorkflow() {
@@ -68,10 +70,7 @@ export function useCiLiteWorkflow() {
   const [localError, setLocalError] = useState<string | null>(null);
   const [headerState, setHeaderState] = useState<StepState>("idle");
   const [chainWaiting, setChainWaiting] = useState(false);
-  const [artifactResult, setArtifactResult] = useState<
-    | { ok: boolean; eslint_exit?: number; tsc_exit?: number; source_commit_sha?: string; source_sha?: string; github_sha?: string }
-    | null
-  >(null);
+  const [loadedArtifact, setArtifactResult] = useState<CiLiteArtifactResult | null>(null);
   const [, setArtifactLoading] = useState(false);
   const [artifactError, setArtifactError] = useState<string | null>(null);
   const [hydratedSnapshot, setHydratedSnapshot] = useState<
@@ -247,6 +246,12 @@ export function useCiLiteWorkflow() {
 
   const artifactNotice = safeUi(getArtifactUiMessage({ artifactError, workflowStatus: workflowRun?.status, workflowConclusion: workflowRun?.conclusion }));
 
+  const artifactResult = loadedArtifact?.githubRepo === githubRepo &&
+    loadedArtifact.workflowId === workflowId &&
+    loadedArtifact.runId === workflowRun?.id
+    ? loadedArtifact
+    : null;
+
   const ok = useMemo(
     () =>
       computeCiLiteOk({
@@ -312,7 +317,6 @@ export function useCiLiteWorkflow() {
     targetRef,
     branch,
     jobId,
-    stepInfo,
     artifactResult,
   });
 
@@ -320,7 +324,8 @@ export function useCiLiteWorkflow() {
     dispatching,
     githubRepo,
     branch,
-    projectFiles: projectData?.files ?? [],
+    projectFiles: getCanonicalProjectFilesForOps(projectData),
+    projectId: projectData?.id,
     resolveOperatorAccess: resolveOperatorAccessCallback,
     startLookupTracking,
     stopLookupWithError,

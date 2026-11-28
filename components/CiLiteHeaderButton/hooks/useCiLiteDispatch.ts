@@ -23,6 +23,7 @@ type UseCiLiteDispatchParams = {
   githubRepo: string;
   branch: string;
   projectFiles: ProjectFile[];
+  projectId?: string;
   resolveOperatorAccess: (context: "dispatch") => Promise<{ authMode: "jwt" | "ownerFallback"; adminKey: string | null; userJwt: string | null }>;
   startLookupTracking: (params: {
     githubRepo: string;
@@ -78,9 +79,15 @@ export function useCiLiteDispatch(params: UseCiLiteDispatchParams) {
 
       try {
         let effectiveWorkflowFile = workflowFile;
+        const sourceHeadSha = (await getBranchHeadSha(owner, repo, targetBranch)).trim().toLowerCase();
+        if (!/^[0-9a-f]{40}$/.test(sourceHeadSha)) {
+          throw new Error("CI Lite blockiert: Branch-Commit konnte nicht verifiziert werden.");
+        }
         const syncState = await getRepoSyncState({
           linkedRepo: params.githubRepo,
           linkedBranch: targetBranch,
+          projectId: params.projectId,
+          remoteHeadSha: sourceHeadSha,
           files: params.projectFiles,
         });
         const syncStateError = resolveCiLiteSyncStateError(syncState);
@@ -88,16 +95,6 @@ export function useCiLiteDispatch(params: UseCiLiteDispatchParams) {
           throw new Error(syncStateError);
         }
         params.setTargetRef(targetBranch);
-
-        const sourceHeadSha = await getBranchHeadSha(owner, repo, targetBranch).catch((error: unknown) => {
-          logger.warn("[CiLiteDispatch] getBranchHeadSha failed, continuing without sourceHeadSha", {
-            owner,
-            repo,
-            targetBranch,
-            error,
-          });
-          return null;
-        });
 
         logger.info("[CiLiteDispatch] dispatch preflight (no workflow mutation)", {
           owner,
@@ -124,7 +121,7 @@ export function useCiLiteDispatch(params: UseCiLiteDispatchParams) {
             // GitHub workflow_dispatch requires the target ref twice:
             // - top-level `ref` selects the branch/SHA to run on
             // - `inputs.ref` satisfies the workflow's declared input contract
-            inputs: { ref: targetBranch, job_id: newJobId },
+            inputs: { ref: effectiveWorkflowFile === CI_LITE_WORKFLOW_ID ? sourceHeadSha : targetBranch, job_id: newJobId },
           }),
         });
 

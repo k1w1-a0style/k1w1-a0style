@@ -1,5 +1,10 @@
 import { makeProjectData } from "./helpers/projectTestHelpers";
 
+jest.mock("../lib/repoSyncOrchestration", () => ({
+  ...jest.requireActual("../lib/repoSyncOrchestration"),
+  getRepoSyncState: jest.fn(async () => "in_sync"),
+}));
+
 const mockGetItem = jest.fn();
 
 jest.mock("@react-native-async-storage/async-storage", () => ({
@@ -7,6 +12,7 @@ jest.mock("@react-native-async-storage/async-storage", () => ({
 }));
 
 const mockGitHub = {
+  getBranchHeadSha: jest.fn(async () => "a".repeat(40)),
   getWorkflowAdminKey: jest.fn(),
   pushFilesToRepo: jest.fn(),
 };

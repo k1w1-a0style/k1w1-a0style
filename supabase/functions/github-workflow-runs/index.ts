@@ -1,4 +1,4 @@
-import { corsHeadersForRequest, handleCors } from "../_shared/cors.ts";
+import { corsHeadersForRequest, handleCors, jsonResponse } from "../_shared/cors.ts";
 import {
   getRequestRateLimitSubject,
   requireDurableRateLimit,
@@ -6,7 +6,7 @@ import {
   requireOwnerOrJwtAuth,
   rateLimit,
 } from "../_shared/auth.ts";
-import { githubFetch, getGithubToken, GITHUB_API_BASE } from "../_shared/github.ts";
+import { githubFetch, getGithubToken, isAllowedGithubRepo, GITHUB_API_BASE } from "../_shared/github.ts";
 import { sanitizeErrorText, sanitizeGitHubFailure } from "../_shared/errorSanitization.ts";
 import { isParsedJsonBodyError, isSafeGitHubRepoFullName, parseJsonBody } from "../_shared/validation.ts";
 
@@ -113,6 +113,7 @@ Deno.serve(async (req) => {
 
     const ref = readStringLike(body, "ref", "branch");
     const status = readStringLike(body, "status");
+    if (!isAllowedGithubRepo(githubRepo)) return jsonResponse({ ok: false, error: "Repository not allowed" }, req, 403);
     const token = getGithubToken();
     if (!token) {
       return new Response(

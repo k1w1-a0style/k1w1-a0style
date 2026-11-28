@@ -59,7 +59,7 @@ describe("patch513 key manager runtime boundary invariants", () => {
     ].filter((rel) => !rel.includes("__tests__"));
 
     expect(fs.existsSync(path.join(repoRoot, "lib/SecureKeyManager.ts"))).toBe(false);
-    expect(aiContextSrc).toContain("Produktive KI-Requests laufen seit Patch 500 ausschliesslich ueber den Edge-Proxy");
+    expect(aiContextSrc).toContain("Produktive KI-Requests laufen ausschliesslich ueber den Edge-Proxy");
     expect(aiContextSrc).not.toContain("SecureKeyManager");
 
     for (const rel of runtimeFiles) {

@@ -223,7 +223,7 @@ export const mergeBuildPollIntoCurrentBuild = (params: {
     params.status === "idle" &&
     !params.details &&
     (base.status === "starting" || base.status === "queued");
-  const nextStatus: BuildStatus = shouldKeepPreviousTransiently ? base.status : params.status;
+  const nextStatus: BuildStatus = shouldKeepPreviousTransiently || params.lastError ? base.status : params.status;
   const urls = params.details?.urls;
 
   return {
@@ -237,10 +237,13 @@ export const mergeBuildPollIntoCurrentBuild = (params: {
       artifacts: urls?.artifacts ?? base.urls?.artifacts ?? null,
       buildUrl: urls?.buildUrl ?? base.urls?.buildUrl ?? null,
     },
-    message: getBuildStatusMessage({
-      status: nextStatus,
-      lastError: params.lastError,
-    }),
+    message: params.lastError
+      ? getBuildStatusMessage({ status: "error", lastError: params.lastError })
+      : params.details?.dispatchUnconfirmed
+        ? "Build-Anfrage erfasst. GitHub-Start wird noch geprüft…"
+        : params.details?.errorMessage && (nextStatus === "failed" || nextStatus === "error")
+          ? params.details.errorMessage
+          : getBuildStatusMessage({ status: nextStatus }),
     lastUpdatedAt: params.nowIso,
     completedAt: ["success", "failed", "error"].includes(nextStatus)
       ? params.nowIso

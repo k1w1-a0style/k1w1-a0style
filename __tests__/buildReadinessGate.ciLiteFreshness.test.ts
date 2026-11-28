@@ -2,6 +2,11 @@ import { makeProjectData } from "./helpers/projectTestHelpers";
 import { buildDiagnosticReadinessRecord, computeDiagnosticProjectFingerprint } from "../lib/diagnosticReadinessRecord";
 import { diagnosticReadinessRecordKeyForSelection } from "../lib/storageKeys";
 
+jest.mock("../lib/repoSyncOrchestration", () => ({
+  ...jest.requireActual("../lib/repoSyncOrchestration"),
+  getRepoSyncState: jest.fn(async () => "in_sync"),
+}));
+
 const mockGetItem = jest.fn();
 
 jest.mock("@react-native-async-storage/async-storage", () => ({

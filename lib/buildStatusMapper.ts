@@ -20,6 +20,8 @@ export function mapBuildStatus(rawStatus: string | undefined): BuildStatus {
   const status = (rawStatus || '').toString().toLowerCase();
   
   switch (status) {
+    case 'dispatching':
+    case 'dispatch_unknown':
     case 'queued':
     case 'pending':
     case 'waiting':
@@ -35,6 +37,7 @@ export function mapBuildStatus(rawStatus: string | undefined): BuildStatus {
     case 'succeeded':
       return 'success';
       
+    case 'dispatch_expired':
     case 'failed':
     case 'failure':
     case 'cancelled':

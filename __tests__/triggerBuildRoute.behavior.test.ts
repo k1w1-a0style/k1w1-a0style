@@ -1,120 +1,110 @@
 import { handleTriggerEasBuildRequest } from "../supabase/functions/trigger-eas-build/routeCore";
+import { __resetLocalRateLimitForTests } from "../supabase/functions/_shared/auth";
 
-function makeJwt(payload: Record<string, unknown>): string {
-  const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  return `x.${encoded}.y`;
-}
+const SHA = "a".repeat(40);
+const requestPayload = {
+  githubRepo: "owner/repo",
+  buildProfile: "preview",
+  branch: "feature/x",
+  approvedCommitSha: SHA,
+  requestId: "45b3ec4b-5c87-462d-9168-24098eb0a96a",
+};
 
-function makeRequest(body: Record<string, unknown>): Request {
+function makeRequest(body = requestPayload, authHeaders: Record<string, string> = { authorization: "Bearer service-role" }) {
   return new Request("http://localhost/trigger", {
     method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${makeJwt({ role: "service_role", sub: "operator-1" })}`,
-      "x-forwarded-for": "198.51.100.8, 10.0.0.1",
-    },
+    headers: { "content-type": "application/json", ...authHeaders },
     body: JSON.stringify(body),
   });
 }
 
+function dependencies() {
+  const patch = jest.fn();
+  const insert = jest.fn(() => ({
+    select: () => ({ single: async () => ({ data: { id: 123, status: "dispatching" }, error: null }) }),
+  }));
+  const dispatch = jest.fn(async () => ({ ok: true, status: 204, bodyText: "" }));
+  return {
+    insert,
+    patch,
+    deps: {
+      createSupabaseClient: () => ({
+        from: () => ({
+          insert,
+          select: () => { throw new Error("Unexpected duplicate lookup"); },
+          update: (fields: Record<string, unknown>) => {
+            patch(fields);
+            const query = Object.assign(Promise.resolve({ data: null, error: null }), { eq: () => query });
+            return query;
+          },
+        }),
+      }),
+      resolveCommitShaBestEffort: jest.fn(async (): Promise<string | null> => SHA),
+      githubDispatch: dispatch,
+    },
+  };
+}
+
 describe("trigger-eas-build route behavior", () => {
-  const realFetch = global.fetch;
+  const originalFetch = global.fetch;
 
   beforeEach(() => {
+    __resetLocalRateLimitForTests();
     process.env.K1W1_EDGE_WORKFLOW_ADMIN_KEY = "admin-secret";
     process.env.K1W1_SUPABASE_URL = "https://example.supabase.co";
     process.env.K1W1_SUPABASE_SERVICE_ROLE_KEY = "service-role";
-    process.env.SUPABASE_URL = "https://example.supabase.co";
-    process.env.SUPABASE_SERVICE_ROLE_KEY = "service-role";
+    process.env.K1W1_SUPABASE_ANON_KEY = "anon-key";
     process.env.GITHUB_TOKEN = "gh-token";
     process.env.K1W1_ALLOWED_GITHUB_REPOS = "owner/repo";
-    process.env.K1W1_ALLOWED_REF_REGEX = "^(main|develop|feature/.+|release/.+)$";
-    process.env.K1W1_TRUSTED_PROXY_HOPS = "1";
+    process.env.K1W1_ALLOWED_REF_REGEX = "^(main|feature/.+)$";
     global.fetch = jest.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes("/auth/v1/user")) {
-        return new Response(JSON.stringify({ role: "service_role" }), { status: 200 });
-      }
-      if (url.includes("/rest/v1/rpc/enforce_edge_rate_limit")) {
+      if (String(input).endsWith("/rest/v1/rpc/enforce_edge_rate_limit")) {
         return new Response(JSON.stringify({ allowed: true, current_count: 1 }), { status: 200 });
       }
-      return new Response("not-found", { status: 404 });
+      return new Response("not authorized", { status: 401 });
     }) as typeof fetch;
   });
 
   afterEach(() => {
-    global.fetch = realFetch;
+    global.fetch = originalFetch;
   });
 
-  it("keeps real route alive when SHA lookup fails and dispatches branch ref + source_commit_sha null", async () => {
-    const insertSingle = jest.fn(async () => ({ data: { id: 123 }, error: null }));
-    const dispatch = jest.fn(async () => ({ ok: true, status: 204, bodyText: "" }));
-    const updateEq = jest.fn(async () => undefined);
+  it("blocks unverifiable remote head without creating a build job", async () => {
+    const { deps, insert } = dependencies();
+    deps.resolveCommitShaBestEffort.mockResolvedValue(null);
+    expect((await handleTriggerEasBuildRequest(makeRequest(), deps)).status).toBe(502);
+    expect(insert).not.toHaveBeenCalled();
+    expect(deps.githubDispatch).not.toHaveBeenCalled();
+  });
 
-    const response = await handleTriggerEasBuildRequest(
-      makeRequest({ githubRepo: "owner/repo", buildProfile: "preview", branch: "feature/x" }),
-      {
-        createSupabaseClient: () => ({
-          from: () => ({
-            insert: () => ({ select: () => ({ single: insertSingle }) }),
-            update: () => ({ eq: updateEq }),
-          }),
-        }),
-        resolveCommitShaBestEffort: async () => null,
-        githubDispatch: dispatch,
-      },
-    );
+  it("enforces repository and branch policy before querying GitHub", async () => {
+    const { deps } = dependencies();
+    expect((await handleTriggerEasBuildRequest(makeRequest({ ...requestPayload, githubRepo: "other/repo" }), deps)).status).toBe(403);
+    expect((await handleTriggerEasBuildRequest(makeRequest({ ...requestPayload, branch: "develop" }), deps)).status).toBe(403);
+    expect(deps.resolveCommitShaBestEffort).not.toHaveBeenCalled();
+  });
 
+  it("pins the commit and records acceptance for a scoped admin with anon bearer", async () => {
+    const { deps, insert, patch } = dependencies();
+    const response = await handleTriggerEasBuildRequest(makeRequest(requestPayload, {
+      authorization: "Bearer anon-key",
+      "x-k1w1-admin-key": "admin-secret",
+    }), deps);
     expect(response.status).toBe(200);
-    const payload = await response.json();
-    expect(payload.source_commit_sha).toBeNull();
-    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
-      payload: expect.objectContaining({
-        client_payload: expect.objectContaining({
-          ref: "feature/x",
-          source_commit_sha: null,
-        }),
-      }),
+    expect(await response.json()).toMatchObject({ jobId: 123, approved_commit_sha: SHA, status: "queued" });
+    expect(insert).toHaveBeenCalledWith(expect.objectContaining({ owner_actor: "scoped_admin", approved_commit_sha: SHA, status: "dispatching" }));
+    expect(deps.githubDispatch).toHaveBeenCalledWith(expect.objectContaining({
+      payload: expect.objectContaining({ client_payload: expect.objectContaining({ ref: SHA }) }),
     }));
-    expect(updateEq).not.toHaveBeenCalled();
+    expect(patch).toHaveBeenCalledWith({ status: "queued", error_message: null });
   });
 
-  it("pins SHA in dispatch and patches queued build job on dispatch failure", async () => {
-    const patchEq = jest.fn(async () => undefined);
-    const response = await handleTriggerEasBuildRequest(
-      makeRequest({ githubRepo: "owner/repo", buildProfile: "production", branch: "main" }),
-      {
-        createSupabaseClient: () => ({
-          from: () => ({
-            insert: () => ({
-              select: () => ({
-                single: async () => ({ data: { id: 99 }, error: null }),
-              }),
-            }),
-            update: (patch: Record<string, unknown>) => {
-              expect(patch).toEqual(expect.objectContaining({
-                status: "error",
-                error_message: "dispatch_failed:502",
-                source_commit_sha: "abc123",
-              }));
-              return { eq: patchEq };
-            },
-          }),
-        }),
-        resolveCommitShaBestEffort: async () => "abc123",
-        githubDispatch: async ({ payload }) => {
-          expect(payload).toEqual(expect.objectContaining({
-            client_payload: expect.objectContaining({
-              ref: "abc123",
-              source_commit_sha: "abc123",
-            }),
-          }));
-          return { ok: false, status: 502, bodyText: "bad gateway" };
-        },
-      },
-    );
-
-    expect(response.status).toBe(502);
-    expect(patchEq).toHaveBeenCalledWith("id", 99);
+  it("rejects an unverified bearer and an anon bearer without the scoped key", async () => {
+    const { deps } = dependencies();
+    for (const token of ["invalid-jwt", "anon-key"]) {
+      const response = await handleTriggerEasBuildRequest(makeRequest(requestPayload, { authorization: "Bearer " + token }), deps);
+      expect(response.status).toBe(401);
+    }
+    expect(deps.githubDispatch).not.toHaveBeenCalled();
   });
 });

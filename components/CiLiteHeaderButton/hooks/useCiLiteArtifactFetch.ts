@@ -95,7 +95,7 @@ export function useCiLiteArtifactFetch({
         const jsonCandidate = readCiLiteArtifactPayloadCandidate(data);
         const artifactJson = parseCiLiteArtifactJson(jsonCandidate);
         if (!cancelled) {
-          setArtifactResult(artifactJson);
+          setArtifactResult({ ...artifactJson, githubRepo, workflowId, runId: workflowRunId });
         }
       } catch (error: unknown) {
         if (!cancelled) {

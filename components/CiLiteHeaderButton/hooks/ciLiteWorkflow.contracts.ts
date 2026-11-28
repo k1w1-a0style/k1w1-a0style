@@ -15,6 +15,9 @@ export type CiLiteOperatorAccess = {
 };
 
 export type CiLiteArtifactResult = {
+  githubRepo: string;
+  workflowId: string;
+  runId: number;
   ok: boolean;
   eslint_exit?: number;
   tsc_exit?: number;

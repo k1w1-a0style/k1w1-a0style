@@ -116,7 +116,7 @@ describe("Edge direct-import invariants", () => {
     {
       name: "trigger-eas-build",
       index: "supabase/functions/trigger-eas-build/routeCore.ts",
-      imports: ["handleCors", "requireOwnerOrJwtAuth", "rateLimit", "getGithubToken"],
+      imports: ["handleCors", "requireBuildRouteAuth", "rateLimit", "getGithubToken"],
     },
   ];
 
