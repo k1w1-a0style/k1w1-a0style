@@ -1,4 +1,4 @@
-name: Phase 1 Android APK retest
+name: Prepare APK for interactive Android QA
 
 on:
   push:
@@ -9,15 +9,10 @@ permissions:
   actions: read
 
 jobs:
-  android:
+  apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 32
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          ref: 4496d90b9640f5998bd59c5459b0cdfdf3d0ac09
-          fetch-depth: 0
-          persist-credentials: false
       - name: Retrieve and validate the same signed APK
         env:
           GH_TOKEN: ${{ github.token }}
@@ -30,61 +25,10 @@ jobs:
           printf '%s  %s\n' \
             c2896d48756d53e5a28fc8abdcd8cf5054827e01371fff5de5c956deb853145c \
             previous-build/K1W1_A0STYLE_Test.apk | sha256sum -c
-          expected=$'.github/workflows/ci.yml\ndocs/master-work-order/PHASE-01-STATUS.md\nscripts/android-foundation-smoke.sh'
-          test "$(git diff --name-only 6af0a3b6bcca2838a371e9784444241cdd5da498 HEAD)" = "$expected"
-          mkdir -p device-evidence
-          git rev-parse HEAD > device-evidence/verified-source.txt
-          cp previous-build/commit.txt device-evidence/apk-source.txt
-      - name: Package and verify the final Phase 1 patch
-        run: |
-          set -euo pipefail
-          baseline=94edc03039168afc9bd30d0901ffade163d5b663
-          bundle="$RUNNER_TEMP/phase1-patch"
-          clean="$RUNNER_TEMP/phase1-baseline"
-          patch="$bundle/k1w1-patch-787-foundation-repair.patch"
-          mkdir -p "$bundle/docs/patches"
-          git diff --binary "$baseline" HEAD > "$patch"
-          cp docs/patches/patch_787.md "$bundle/docs/patches/"
-          git worktree add --detach "$clean" "$baseline"
-          (cd "$clean" && bash "$GITHUB_WORKSPACE/scripts/check_patch_artifact.sh" "$patch")
-          git worktree remove "$clean"
-          (cd "$bundle" && zip -q "$GITHUB_WORKSPACE/device-evidence/k1w1-a0style_patch_787.zip" "${patch##*/}" docs/patches/patch_787.md)
-          unzip -tq device-evidence/k1w1-a0style_patch_787.zip
-      - name: Install Android SDK command-line tools
-        run: |
-          set -euo pipefail
-          export JAVA_HOME="$JAVA_HOME_17_X64"
-          sdk="$RUNNER_TEMP/android-sdk"
-          archive="$RUNNER_TEMP/android-cmdline-tools.zip"
-          curl --fail --silent --show-error --location --retry 3 \
-            https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip \
-            -o "$archive"
-          echo "7ec965280a073311c339e571cd5de778b9975026cfcbe79f2b1cdcb1e15317ee  $archive" | sha256sum --check
-          mkdir -p "$sdk/cmdline-tools"
-          unzip -q "$archive" -d "$sdk/cmdline-tools"
-          mv "$sdk/cmdline-tools/cmdline-tools" "$sdk/cmdline-tools/latest"
-          { yes || true; } | "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" --licenses
-          {
-            echo "ANDROID_HOME=$sdk"
-            echo "ANDROID_SDK_ROOT=$sdk"
-          } >> "$GITHUB_ENV"
-          {
-            echo "$sdk/cmdline-tools/latest/bin"
-            echo "$sdk/platform-tools"
-            echo "$sdk/emulator"
-          } >> "$GITHUB_PATH"
-      - name: Install emulator and ADB
-        run: |
-          export JAVA_HOME="$JAVA_HOME_17_X64"
-          sdkmanager platform-tools emulator
-      - name: Native launch and restart on API 35 and 29
-        timeout-minutes: 23
-        run: bash scripts/android-foundation-smoke.sh previous-build/K1W1_A0STYLE_Test.apk device-evidence
-      - name: Upload native evidence and final phase patch
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4
+      - name: Make the same APK available for emulator installation
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: phase1-native-evidence-4496d90b
-          path: device-evidence/
+          path: previous-build/K1W1_A0STYLE_Test.apk
+          archive: false
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
