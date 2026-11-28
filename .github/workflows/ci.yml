@@ -40,6 +40,29 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+          fetch-depth: 0
+      - name: Package and verify the Phase 1 patch
+        if: contains(github.event.head_commit.message, '[phase1-artifact]')
+        run: |
+          set -euo pipefail
+          baseline=94edc03039168afc9bd30d0901ffade163d5b663
+          bundle="$RUNNER_TEMP/phase1-patch"
+          clean="$RUNNER_TEMP/phase1-baseline"
+          patch="$bundle/k1w1-patch-787-foundation-repair.patch"
+          mkdir -p "$bundle/docs/patches" smoke-artifacts
+          git diff --binary "$baseline" HEAD > "$patch"
+          cp docs/patches/patch_787.md "$bundle/docs/patches/"
+          git worktree add --detach "$clean" "$baseline"
+          (
+            cd "$clean"
+            bash "$GITHUB_WORKSPACE/scripts/check_patch_artifact.sh" "$patch"
+          )
+          git worktree remove "$clean"
+          (
+            cd "$bundle"
+            zip -q "$GITHUB_WORKSPACE/smoke-artifacts/k1w1-a0style_patch_787.zip" "${patch##*/}" docs/patches/patch_787.md
+          )
+          unzip -tq smoke-artifacts/k1w1-a0style_patch_787.zip
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v4
         with:
           node-version: "20"
