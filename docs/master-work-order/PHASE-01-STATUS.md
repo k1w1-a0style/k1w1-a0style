@@ -36,8 +36,9 @@
 - `npm run test:silent` am 28. November 2026 mit 493 Suites, 2.289 Tests und 3 Snapshots erfolgreich. Die Suite enthält die vorhandenen E2E-Smokes.
 - `npm run verify:release` meldet `OK_WITH_SKIPS`. App- und Edge-Typecheck, Strict, Unused, Doku-, Workflow- und RLS-Guards bestanden. Dem Live-Check fehlen Staging-URL und Operator-JWT.
 - `npm run audit:types` und `npm run audit:imports` bestanden. `npm audit` meldet 0 kritisch, 0 hoch, 26 moderat und 1 niedrig.
+- Die Build-Job-Migration wurde zusätzlich in einer isolierten PostgreSQL-Instanz mit Legacy-Datensatz, abgelaufener Reservierung, Retry und atomarem Claim ausgeführt. Doppelte Reservierungen, abweichende Commit-SHAs und anonyme Lesezugriffe wurden abgewiesen.
 - Die unabhängige Review bestätigte vier Risiken. Explizite ZIP-Verzeichnisse werden akzeptiert. Nach Projektwechsel darf der Rollback globale Daten wiederherstellen und den neuen Projektlink behalten. Vor dem Build wird ein vollständiger Remote-Vergleich nachgewiesen. Ein unbeanspruchter Job läuft aus und ein später Workflow darf ihn nicht mehr beanspruchen.
-- Der erste Push nach der Reparatur des Speichers war `33a99f980da324d209dac53ab19021e8f55e5db5`. Er hat den regulären [codex-CI-Lauf](https://github.com/k1w1-a0style/k1w1-a0style/actions/runs/45448634133) gestartet. Dessen rote Vertragsassertionen wurden im Zuge der Integration aktualisiert. Der abschließende Lauf hängt am finalen Push.
+- Der erste Push nach der Reparatur des Speichers war `33a99f980da324d209dac53ab19021e8f55e5db5`. Er hat den regulären [codex-CI-Lauf](https://github.com/k1w1-a0style/k1w1-a0style/actions/runs/45448634133) gestartet. Dessen rote Vertragsassertionen wurden im Zuge der Integration aktualisiert. Die reguläre Code-CI war auf `dabbaf9e7a525f865722b7658e1ba79b172f9042` grün. Der [CI-Lauf](https://github.com/k1w1-a0style/k1w1-a0style/actions/runs/46094814965) enthält auch den nativen Android-Job.
 
 ## Rollout und Grenzen
 
