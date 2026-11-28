@@ -42,6 +42,8 @@
 
 - Die [Code-CI](https://github.com/k1w1-a0style/k1w1-a0style/actions/runs/46097699909/job/140832763659) auf `4ae9040a` bestätigte 493 Suites, 2.289 Tests und 3 Snapshots. Die [native Prüfung desselben SHA](https://github.com/k1w1-a0style/k1w1-a0style/actions/runs/46097699909/job/140832763357) erreichte `packageRelease`. Der isolierte Testbuild benötigt für diesen Schritt keine Gradle-Signatur. Der Workflow signiert und verifiziert die erzeugte APK anschließend mit seinem Testschlüssel. Den Folgelauf und das daraus erzeugte Paket verlinkt die [CI-Übersicht für codex](https://github.com/k1w1-a0style/k1w1-a0style/actions/workflows/ci.yml?query=branch%3Acodex).
 
+- Der [Android-Lauf auf `6af0a3b6`](https://github.com/k1w1-a0style/k1w1-a0style/actions/runs/46099071398) hat eine signierte APK und Patch 787 [als Artefakt veröffentlicht](https://github.com/k1w1-a0style/k1w1-a0style/actions/runs/46099071398/artifacts/15246501681). Das Android-35-Systemabbild wurde installiert. Der Emulator fand das angelegte AVD nicht. Der Smoke-Schritt verwendet jetzt ein gemeinsames explizites AVD-Verzeichnis, prüft dessen Registrierung und begrenzt ADB-Aufrufe bei einem Startfehler. Der erneute Gerätetest verwendet dieselbe signierte APK.
+
 ## Rollout und Grenzen
 
 1. In Staging die Migration `20261124090000_build_dispatch_lifecycle.sql` mit bestehenden Jobs prüfen. Die Build-Edge-Functions und passende Managed Workflows zusammen einführen. Auf den Ziel-Repositories die neue Trigger-Version auf dem Default-Branch bereitstellen, da GitHub dort das `repository_dispatch`-Event auflöst. Anschließend Diagnose und CI-Lite für den gewünschten SHA neu ausführen.
