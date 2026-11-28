@@ -74,7 +74,7 @@ module.exports = ({ config }) => {
     ...config,
     android: {
       ...config.android,
-      jsEngine: "jsc",
+      jsEngine: "hermes",
     },
     extra: {
       ...extra,
