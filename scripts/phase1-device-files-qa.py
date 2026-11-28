@@ -147,6 +147,95 @@ def export_zip():
     capture("06-native-zip-export")
     print("PASS: native ZIP produced and offered to the system share sheet", flush=True)
 
+def match_text(pattern, seconds=15):
+    node = d(textMatches=pattern)
+    if not node.wait(timeout=seconds):
+        raise RuntimeError(f"Expected visible pattern: {pattern}")
+    return node
+
+def hide_keyboard():
+    if d(description="Done").wait(timeout=3):
+        d.press("back")
+        time.sleep(0.5)
+
+def edit_and_reopen():
+    relaunch()
+    tab("Code")
+    name = "a0phase1-keep.txt"
+    tap(name)
+    require(name)
+    field = d(className="android.widget.EditText")
+    if field.wait(timeout=5):
+        field.click()
+    else:
+        width, height = d.window_size()
+        d.click(int(width * .20), int(height * .24))
+    adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
+    marker = "a0editor-persisted"
+    adb("shell", "input", "text", marker)
+    edit = match_text(r"^a0phase1-keep\.txt\s*•$")
+    hide_keyboard()
+    edit.click()
+    require("Ungespeicherte Änderungen")
+    tap("Speichern")
+    require(name)
+    relaunch()
+    tab("Code")
+    tap(name)
+    match_text(r"(?s).*a0editor-persisted.*", 15)
+    capture("07-edited-text-after-restart")
+    print("PASS: edited text saved and reopened after a process restart", flush=True)
+
+def corrupt_zip_preserves_project():
+    relaunch()
+    name = "phase1-invalid.zip"
+    bad = OUT / name
+    bad.write_bytes(b"This synthetic test archive is incomplete.")
+    adb("push", str(bad), "/sdcard/Download/" + name)
+    d(description="Projekt-Menü").click()
+    tap("Projekt aus ZIP laden")
+    tap("Auswählen")
+    picker_file(name)
+    require("Import fehlgeschlagen", 20)
+    capture("08-native-zip-error")
+    tap("OK")
+    tab("Code")
+    require("a0phase1-keep.txt")
+    print("PASS: invalid ZIP rejected and current project retained", flush=True)
+
+def visible_by_scroll(pattern):
+    node = d(textMatches=pattern)
+    width, height = d.window_size()
+    for _ in range(6):
+        if node.wait(timeout=2):
+            return node
+        d.swipe(int(width * .48), int(height * .79), int(width * .48), int(height * .31), .4)
+    raise RuntimeError(f"Did not find on screen: {pattern}")
+
+def backup_export():
+    relaunch()
+    d(description="Menü").click()
+    visible_by_scroll(r"(?i).*App Info").click()
+    visible_by_scroll(r"(?i)Config \+ Secrets sichern").click()
+    require("Backup verschlüsseln")
+    tap("Weiter")
+    match_text(r"Bitte mindestens \d+ Zeichen eingeben\.")
+    capture("09-backup-passphrase-rejected")
+    fields = d(className="android.widget.EditText")
+    fields[0].set_text("Phase1Fixture-Automation-Only-28")
+    fields[1].set_text("Phase1Fixture-Automation-Only-28")
+    hide_keyboard()
+    tap("Weiter")
+    success = d(textMatches=r"(?i).*Export erfolgreich$")
+    if not success.wait(timeout=9):
+        capture("10-native-backup-share")
+        d.press("back")
+    if not success.wait(timeout=20):
+        raise RuntimeError("Encrypted backup export did not show success")
+    capture("11-native-backup-export")
+    print("PASS: invalid passphrase rejected and native encrypted backup exported", flush=True)
+
+
 d = u2.connect()
 d.settings["wait_timeout"] = 8
 d.jsonrpc.setConfigurator({"waitForIdleTimeout": 0, "waitForSelectorTimeout": 0})
@@ -159,3 +248,14 @@ except Exception:
     traceback.print_exc()
     capture("device-failure")
     raise
+
+failures = []
+for scenario in (edit_and_reopen, corrupt_zip_preserves_project, backup_export):
+    try:
+        scenario()
+    except Exception:
+        traceback.print_exc()
+        capture("failure-" + scenario.__name__)
+        failures.append(scenario.__name__)
+if failures:
+    raise RuntimeError("Native scenarios requiring follow-up: " + ", ".join(failures))
