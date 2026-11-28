@@ -80,10 +80,13 @@ function readNonEmptyRole(value: unknown): string {
 
 function getRoleFromVerifiedContext(ctx: VerifiedJwtContext): string {
   const jwtRole = readNonEmptyRole(ctx.payload?.role);
-  if (jwtRole) return jwtRole;
   const jwtAppRole = readNonEmptyRole(ctx.payload?.app_metadata?.role);
-  if (jwtAppRole) return jwtAppRole;
   const userAppRole = readNonEmptyRole(ctx.user?.app_metadata?.role);
+  if (jwtRole === "authenticated" && (jwtAppRole === "build_admin" || userAppRole === "build_admin")) {
+    return "build_admin";
+  }
+  if (jwtRole) return jwtRole;
+  if (jwtAppRole) return jwtAppRole;
   if (userAppRole) return userAppRole;
   return readNonEmptyRole(ctx.user?.role);
 }
@@ -223,10 +226,17 @@ export async function requireWorkflowOperatorJwtRoleWithVerifiedActor(
   return requireJwtRoleWithVerifiedActor(req, scope, [...WORKFLOW_OPERATOR_ALLOWED_ROLES]);
 }
 
+export async function requireVerifiedJwtWithActor(
+  req: Request,
+  scope: string,
+): Promise<JwtRoleGuardWithActorResult> {
+  return requireJwtRoleWithVerifiedActor(req, scope);
+}
+
 async function requireJwtRoleWithVerifiedActor(
   req: Request,
   scope: string,
-  allowedRoles: string[],
+  allowedRoles?: string[],
 ): Promise<JwtRoleGuardWithActorResult> {
   const token = getBearerToken(req);
   if (!token) {
@@ -254,7 +264,7 @@ async function requireJwtRoleWithVerifiedActor(
   }
 
   const role = getRoleFromVerifiedContext(verified.context);
-  if (!role || !allowedRoles.includes(role)) {
+  if (allowedRoles && (!role || !allowedRoles.includes(role))) {
     return {
       guard: errorResponse("Forbidden: verified JWT role is not allowed for this route.", req, 403, {
         scope,

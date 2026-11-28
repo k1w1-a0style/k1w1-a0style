@@ -6,39 +6,37 @@ function normalizeClientIpCandidate(input: string | null | undefined): string | 
   const trimmed = input.trim();
   if (!trimmed) return null;
 
-  const withoutPort = (() => {
-    if (trimmed.startsWith("[")) {
-      const end = trimmed.indexOf("]");
-      if (end > 1) return trimmed.slice(1, end);
-    }
-    const ipv4WithPort = trimmed.match(/^(\d{1,3}(?:\.\d{1,3}){3})(?::\d{1,5})$/);
-    if (ipv4WithPort) return ipv4WithPort[1];
-    return trimmed;
-  })();
+  const bracketed = trimmed.match(/^\[([0-9a-f:.]+)\](?::\d{1,5})?$/i);
+  const ipv4WithPort = trimmed.match(/^(\d{1,3}(?:\.\d{1,3}){3})(?::\d{1,5})?$/);
+  if (ipv4WithPort) {
+    const parts = ipv4WithPort[1].split(".").map(Number);
+    return parts.every((part) => part <= 255) ? parts.join(".") : null;
+  }
 
-  const lower = withoutPort.toLowerCase();
-  if (lower === "unknown") return null;
-
-  const ipv4 = /^(\d{1,3})(?:\.(\d{1,3})){3}$/.test(withoutPort)
-    ? withoutPort.split(".").every((part) => Number(part) >= 0 && Number(part) <= 255)
-    : false;
-  if (ipv4) return withoutPort;
-
-  const ipv6 = /^[0-9a-f:]+$/i.test(withoutPort) && withoutPort.includes(":") && !withoutPort.includes(":::");
-  if (ipv6) return withoutPort;
-  return null;
+  const ipv6 = bracketed?.[1] ?? trimmed;
+  if (!ipv6.includes(":") || !/^[0-9a-f:.]+$/i.test(ipv6)) return null;
+  try {
+    const address = new URL(`http://[${ipv6}]`).hostname.slice(1, -1);
+    const mapped = address.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (!mapped) return address;
+    const high = Number.parseInt(mapped[1], 16);
+    const low = Number.parseInt(mapped[2], 16);
+    return [high >> 8, high & 255, low >> 8, low & 255].join(".");
+  } catch {
+    return null;
+  }
 }
 
 function getTrustedProxyHops(): number | null {
   const trustedProxyHopsRaw = (getRuntimeEnv("K1W1_TRUSTED_PROXY_HOPS") ?? "").trim();
   if (!/^\d+$/.test(trustedProxyHopsRaw)) return null;
   const trustedProxyHops = Number(trustedProxyHopsRaw);
-  if (!Number.isInteger(trustedProxyHops) || trustedProxyHops <= 0) return null;
+  if (!Number.isSafeInteger(trustedProxyHops) || trustedProxyHops <= 0) return null;
   return trustedProxyHops;
 }
 
 function getClientIpFromForwardedFor(forwardedFor: string, trustedProxyHops: number): string | null {
-  const entries = forwardedFor.split(",").map((entry) => entry.trim()).filter(Boolean);
+  const entries = forwardedFor.split(",");
   const clientIndex = entries.length - (trustedProxyHops + 1);
   if (clientIndex < 0) return null;
   const candidate = entries[clientIndex];
@@ -46,6 +44,7 @@ function getClientIpFromForwardedFor(forwardedFor: string, trustedProxyHops: num
 }
 
 function isTrustedCloudflareProxyContext(req: Request): boolean {
+  // This opt-in requires an origin reachable only through the proxy that sets these headers.
   const trustCfHeader = (getRuntimeEnv("K1W1_TRUST_CF_CONNECTING_IP") ?? "").trim() === "1";
   if (!trustCfHeader) return false;
   const cfRay = (req.headers.get("cf-ray") ?? "").trim();
@@ -77,12 +76,16 @@ function normalizeVerifiedActor(actor: string | null | undefined): string | null
   return trimmed;
 }
 
-export function getRequestRateLimitSubject(req: Request, verifiedActor?: string | null): string | null {
+export function getRequestRateLimitSubject(
+  req: Request,
+  verifiedActor?: string | null,
+  options?: { preferActor?: boolean },
+): string | null {
+  const safeActor = normalizeVerifiedActor(verifiedActor);
+  if (options?.preferActor && safeActor) return `actor:${safeActor}`;
   const clientIp = getRequestClientIp(req);
   if (clientIp !== "unknown") return `ip:${clientIp}`;
-  const safeActor = normalizeVerifiedActor(verifiedActor);
-  if (safeActor) return `actor:${safeActor}`;
-  return null;
+  return safeActor ? `actor:${safeActor}` : null;
 }
 
 const rl = new Map<string, { t: number; c: number; windowMs: number }>();
@@ -160,13 +163,9 @@ function parseDurableRateLimitRpcRow(rpcJson: unknown): DurableRateLimitRpcRow |
   const currentCount = (candidate as { current_count?: unknown }).current_count;
   const decisionRaw = (candidate as { decision?: unknown }).decision;
   if (typeof allowed !== "boolean") return null;
-  if (typeof currentCount !== "number" || !Number.isFinite(currentCount) || currentCount < 0) return null;
-  const decision =
-    decisionRaw === "allowed" || decisionRaw === "rejected"
-      ? decisionRaw
-      : allowed
-        ? "allowed"
-        : "rejected";
+  if (typeof currentCount !== "number" || !Number.isSafeInteger(currentCount) || currentCount < 0) return null;
+  const decision = allowed ? "allowed" : "rejected";
+  if (decisionRaw !== undefined && decisionRaw !== decision) return null;
 
   return { allowed, current_count: currentCount, decision };
 }
@@ -264,12 +263,13 @@ export async function requireDurableRateLimit(req: Request, cfg: DurableRateLimi
     }
 
     return null;
-  } catch (error) {
-    console.warn("[durable-rate-limit] falling back to local limiter because durable store is unavailable", {
-      scope: cfg.scope,
-      error: error instanceof Error ? error.message : String(error),
-      ...localFallbackRisk,
-    });
-    return strictFailure("durable_store_unavailable", { error: error instanceof Error ? error.message : String(error) });
+  } catch {
+    console.warn(
+      enforceDurable
+        ? "[durable-rate-limit] required durable store is unavailable"
+        : "[durable-rate-limit] falling back to local limiter because durable store is unavailable",
+      { scope: cfg.scope, ...(enforceDurable ? {} : localFallbackRisk) },
+    );
+    return strictFailure("durable_store_unavailable");
   }
 }

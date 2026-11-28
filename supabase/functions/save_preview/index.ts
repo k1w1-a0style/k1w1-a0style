@@ -7,13 +7,12 @@ import {
   getPreviewSupabaseUrl,
   getRequestRateLimitSubject,
   requireDurableRateLimit,
-  requireVerifiedJwt,
+  requireVerifiedJwtWithActor,
   requireOwnerOrJwtAuth,
-  resolveVerifiedJwtActor,
   rateLimit,
 } from "../_shared/auth.ts";
 import { isParsedJsonBodyError, parseJsonBody } from "../_shared/validation.ts";
-import { sanitizeErrorText } from "../_shared/errorSanitization.ts";
+import { createPreviewAccess } from "../_shared/previewAccess.ts";
 import {
   SnackFiles,
   Payload,
@@ -22,13 +21,11 @@ import {
   corsHeaders,
   json,
   jsonPreviewError,
-  randomSecret,
   approxSize,
   MAX_FILES_COUNT,
   MAX_PAYLOAD_BYTES,
   classifySavePreviewPayloadError,
   classifySavePreviewUnexpectedError,
-  hashPreviewSecret,
 } from "./helpers.ts";
 
 Deno.serve(async (req) => {
@@ -42,27 +39,21 @@ Deno.serve(async (req) => {
   const auth = await requireOwnerOrJwtAuth(req, {
     scope: "save_preview",
     adminSecretEnv: "K1W1_EDGE_WORKFLOW_ADMIN_KEY",
-    requireJwtRoleWithVerifiedActor: async (request, scope) => {
-      const verifiedJwt = {
-        guard: await requireVerifiedJwt(request, scope),
-      };
-      if (verifiedJwt.guard) return { guard: verifiedJwt.guard, actor: null };
-      const actor = await resolveVerifiedJwtActor(request, "verified_jwt");
-      return { guard: null, actor: actor.actor };
-    },
+    requireJwtRoleWithVerifiedActor: requireVerifiedJwtWithActor,
   });
   if (auth.guard) return auth.guard;
 
+  const rateLimitSubject = getRequestRateLimitSubject(req, auth.actor, { preferActor: true });
   const durableRl = await requireDurableRateLimit(req, {
     scope: "save_preview",
-    subject: getRequestRateLimitSubject(req),
+    subject: rateLimitSubject,
     max: 60,
     windowMs: 60_000,
     enforceDurable: true,
   });
   if (durableRl) return durableRl;
 
-  const rl = rateLimit(req, "save_preview");
+  const rl = rateLimit(req, "save_preview", 10, 10_000, rateLimitSubject);
   if (rl) return rl;
 
   if (req.method !== "POST") {
@@ -137,8 +128,6 @@ Deno.serve(async (req) => {
     });
   }
 
-  const secret = randomSecret(24);
-
   const supabase = createClient(
     previewSupabaseUrl,
     previewServiceRoleKey,
@@ -148,9 +137,9 @@ Deno.serve(async (req) => {
   );
 
   try {
-    const storedSecret = await hashPreviewSecret(secret);
+    const { token, digest } = await createPreviewAccess();
     const insertRow = {
-      secret: storedSecret,
+      secret: digest,
       name: (body.name ?? "Preview").slice(0, 120),
       project_id,
       files,
@@ -164,27 +153,32 @@ Deno.serve(async (req) => {
       .select("id, expires_at")
       .single();
 
-    if (error) throw error;
+    const expiresAt = data?.expires_at;
+    const expiresAtTime = typeof expiresAt === "string" ? Date.parse(expiresAt) : NaN;
+    if (error || typeof data?.id !== "string" || !UUID_RE.test(data.id) || !(expiresAtTime > Date.now())) {
+      console.error("[save_preview] storage rejected or did not acknowledge the insert");
+      return jsonPreviewError({ origin, code: "preview_db_error" });
+    }
 
     const previewUrl =
-      `${previewSupabaseUrl}/functions/v1/preview_page?transport=fragment` +
-      `#secret=${encodeURIComponent(storedSecret)}`;
+      `${previewSupabaseUrl.replace(/\/+$/, "")}/functions/v1/preview_page?transport=fragment` +
+      `#secret=${encodeURIComponent(token)}`;
 
     return json(
       {
         ok: true,
-        previewId: data?.id ?? null,
+        previewId: data.id,
         previewUrl,
-        expiresAt: data?.expires_at ?? null,
+        expiresAt,
       },
       { status: 200, headers: cors },
     );
   } catch (e) {
-    const msg = sanitizeErrorText(e instanceof Error ? e.message : String(e));
-    console.error("[save_preview] error:", msg);
+    const code = classifySavePreviewUnexpectedError(e);
+    console.error("[save_preview] error:", code);
     return jsonPreviewError({
       origin,
-      code: classifySavePreviewUnexpectedError(e),
+      code,
     });
   }
 });

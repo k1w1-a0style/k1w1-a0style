@@ -7,7 +7,6 @@ import {
   buildCsp,
   html,
   isPreviewTtlValid,
-  isValidPreviewSecretFormat,
   resolvePreviewRuntimePolicy,
 } from "../supabase/functions/preview_page/helpers";
 import { renderFragmentBootstrapPage, renderPage } from "../supabase/functions/preview_page/render";
@@ -39,29 +38,6 @@ describe("preview/webview defense-in-depth invariants", () => {
 
   afterEach(() => {
     process.env = { ...originalEnv };
-  });
-
-  it("save_preview emits fragment links with hashed preview secret only", () => {
-    const src = read("supabase/functions/save_preview/index.ts");
-
-    expect(src).toContain("const storedSecret = await hashPreviewSecret(secret)");
-    expect(src).toContain("#secret=${encodeURIComponent(storedSecret)}");
-    expect(src).not.toContain("#secret=${encodeURIComponent(secret)}");
-  });
-
-  it("preview_page keeps toggle links on single-hash semantics (no hash(hash(secret)))", () => {
-    const src = read("supabase/functions/preview_page/index.ts");
-
-    expect(src).toContain("isHashedPreviewSecret(secret)");
-    expect(src).toContain("? secret.trim()\n        : await hashPreviewSecret(secret)");
-    expect(src).toContain("secretHash: safeToggleSecret");
-  });
-
-  it("preview secret format validation stays fail-closed for invalid/malformed values", () => {
-    expect(isValidPreviewSecretFormat("")).toBe(false);
-    expect(isValidPreviewSecretFormat("   ")).toBe(false);
-    expect(isValidPreviewSecretFormat("bad secret with spaces")).toBe(false);
-    expect(isValidPreviewSecretFormat("short")).toBe(false);
   });
 
   it("preview page CSP keeps nonce-based script policy and avoids unsafe-inline scripts", async () => {
@@ -247,12 +223,4 @@ describe("preview/webview defense-in-depth invariants", () => {
     expect(bootstrapPage).not.toContain("document.body.dataset.previewSecret");
   });
 
-  it("preview_page index keeps verify_jwt=false compensated by hashed secret gate and never logs secret values", () => {
-    const src = read("supabase/functions/preview_page/index.ts");
-
-    expect(src).toContain("if (!isHashedPreviewSecret(secret))");
-    expect(src).toContain("message: \"Preview token must be a hashed secret token.\"");
-    expect(src).not.toContain("secret=${secret}");
-    expect(src).not.toContain("console.warn(secret)");
-  });
 });

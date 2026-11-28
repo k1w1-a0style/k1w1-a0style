@@ -463,6 +463,27 @@ describe("shared auth fail-closed JWT role guard + durable rate-limit", () => {
     expect(result).toBeNull();
   });
 
+  it("fails closed when a strict durable rate-limit response has inconsistent decision fields", async () => {
+    const req = new Request("http://localhost/edge");
+    jest.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(
+      JSON.stringify([{ allowed: true, current_count: 2, decision: "rejected" }]),
+      { status: 200 },
+    ));
+
+    const response = await withEnv(
+      { SUPABASE_URL: "https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "srv-key" },
+      () => requireDurableRateLimit(req, {
+        scope: "preview_page",
+        subject: "ip:203.0.113.10",
+        max: 3,
+        windowMs: 60_000,
+        enforceDurable: true,
+      }),
+    );
+
+    expect(response?.status).toBe(503);
+  });
+
   it("fails closed for invalid durable rpc response shape in strict durable mode", async () => {
     const req = new Request("http://localhost/edge", {
       headers: { "x-forwarded-for": "1.2.3.4" },

@@ -119,6 +119,28 @@ describe("auth rate limit subject helpers", () => {
     expect(getRequestRateLimitSubject(reqB, "verified-actor")).toBe("actor:verified-actor");
   });
 
+  it("separates authenticated preview users sharing a trusted proxy IP", () => {
+    const req = new Request("https://example.test", {
+      headers: { "cf-ray": "abc123", "cf-connecting-ip": "203.0.113.9" },
+    });
+    const subjects = withEnv({ K1W1_TRUST_CF_CONNECTING_IP: "1" }, () => [
+      getRequestRateLimitSubject(req, "user-123", { preferActor: true }),
+      getRequestRateLimitSubject(req, "user-124", { preferActor: true }),
+    ]);
+    expect(subjects).toEqual(["actor:user-123", "actor:user-124"]);
+  });
+
+  it.each(["2001:0DB8:0000:0000:0000:0000:0000:0001", "[2001:db8::1]:443"])(
+    "uses one canonical subject for equivalent IPv6 addresses",
+    (address) => {
+      const req = new Request("https://example.test", {
+        headers: { "cf-ray": "abc123", "cf-connecting-ip": address },
+      });
+      const subject = withEnv({ K1W1_TRUST_CF_CONNECTING_IP: "1" }, () => getRequestRateLimitSubject(req));
+      expect(subject).toBe("ip:2001:db8::1");
+    },
+  );
+
   it("fails closed instead of using a global shared bucket when subject is missing", async () => {
     const req = new Request("https://example.test", {
       headers: {

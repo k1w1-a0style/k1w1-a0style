@@ -16,7 +16,6 @@ import {
 import {
   getPreviewServiceRoleKey,
   getPreviewSupabaseUrl,
-  getRequestClientIp,
   getRequestRateLimitSubject,
   getRuntimeEnv,
   rateLimit,
@@ -25,13 +24,13 @@ import {
 // NOTE: Supabase Edge (Deno) bundler requires explicit file extensions for local imports.
 import { sanitizeErrorText } from "../_shared/errorSanitization.ts";
 
-export { getRequestClientIp, getRequestRateLimitSubject, rateLimit, requireDurableRateLimit, sanitizeErrorText };
+export { getRequestRateLimitSubject, rateLimit, requireDurableRateLimit };
 
 export type SnackFiles = Record<string, { type?: string; contents: string }>;
 
 export type PreviewRecord = {
   name: string;
-  secret: string;
+  id: string;
   created_at: string;
   expires_at: string;
   project_id?: string | null;
@@ -139,61 +138,6 @@ export function approxFilesPayloadSize(files: SnackFiles): number {
 export function randomNonce(len = 16): string {
   const bytes = crypto.getRandomValues(new Uint8Array(len));
   return btoa(String.fromCharCode(...bytes)).replace(/=+$/g, "");
-}
-
-const PREVIEW_SECRET_HASH_PREFIX = "psh_v1_";
-
-export function isHashedPreviewSecret(secret: string): boolean {
-  return secret.trim().startsWith(PREVIEW_SECRET_HASH_PREFIX);
-}
-
-function bytesToBase64Url(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-}
-
-export async function hashPreviewSecret(secret: string): Promise<string> {
-  const input = new TextEncoder().encode(secret.trim());
-  const digest = await crypto.subtle.digest("SHA-256", input);
-  return PREVIEW_SECRET_HASH_PREFIX + bytesToBase64Url(new Uint8Array(digest));
-}
-
-export async function buildPreviewSecretCandidates(secret: string): Promise<string[]> {
-  const raw = secret.trim();
-  if (!raw) return [];
-  if (isHashedPreviewSecret(raw)) return [raw];
-  const hashed = await hashPreviewSecret(raw);
-  return [hashed];
-}
-
-export async function findFirstByPreviewSecretCandidates<T>(
-  secret: string,
-  lookup: (candidate: string) => Promise<T | null>,
-): Promise<T | null> {
-  const candidates = await buildPreviewSecretCandidates(secret);
-  for (const candidate of candidates) {
-    const result = await lookup(candidate);
-    if (result != null) return result;
-  }
-  return null;
-}
-
-export async function deleteByPreviewSecretCandidates(
-  secret: string,
-  remove: (candidate: string) => Promise<void>,
-): Promise<void> {
-  const candidates = await buildPreviewSecretCandidates(secret);
-  for (const candidate of candidates) {
-    await remove(candidate);
-  }
-}
-
-export function isValidPreviewSecretFormat(secret: string): boolean {
-  const trimmed = secret.trim();
-  if (!trimmed) return false;
-  if (trimmed.length < 16 || trimmed.length > 128) return false;
-  return /^[A-Za-z0-9_-]+$/.test(trimmed);
 }
 
 function isTruthyEnv(value: string | undefined): boolean {
@@ -352,8 +296,12 @@ export function classifyPreviewRecordLookupFailure(params: {
   return "preview_db_error";
 }
 
+export const PREVIEW_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function classifyPreviewRecordShape(record: PreviewRecord | null): PreviewEdgeErrorCode | null {
-  if (!record) return null;
+  if (!record || typeof record.id !== "string" || !PREVIEW_UUID_RE.test(record.id)) {
+    return "preview_db_error";
+  }
   if (!record.files || typeof record.files !== "object" || Array.isArray(record.files)) {
     return "preview_payload_invalid";
   }

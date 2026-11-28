@@ -5,24 +5,19 @@ import {
   MAX_FILES_BYTES,
   approxFilesPayloadSize,
   classifyPreviewPageUnexpectedError,
-  getRequestClientIp,
   getRequestRateLimitSubject,
-  hashPreviewSecret,
   html,
   htmlPreviewError,
-  isHashedPreviewSecret,
   isPreviewTtlValid,
-  isValidPreviewSecretFormat,
   previewPageErrorResponse,
   randomNonce,
   rateLimit,
   resolvePreviewRuntimePolicy,
   requireDurableRateLimit,
-  sanitizeErrorText,
 } from "./helpers.ts";
-import type { PreviewRecord } from "./helpers.ts";
 import type { PreviewMeta } from "./contracts.ts";
-import { deletePreviewRecord, fetchPreviewRecord, isExpired } from "./store.ts";
+import { deleteExpiredPreviewRecord, fetchPreviewRecord, isExpired } from "./store.ts";
+import { resolvePreviewSecretLookup } from "../_shared/previewAccess.ts";
 import { formatPreviewTimestamp, parsePreviewPageRequest, withToggleUrl } from "./request.ts";
 import { renderFragmentBootstrapPage, renderPage, renderPreviewResponse } from "./render.ts";
 
@@ -50,10 +45,9 @@ Deno.serve(async (req) => {
   if (rl) return rl;
 
   const started = Date.now();
-  const ip = getRequestClientIp(req);
 
   try {
-    const { url, headerSecret, secret, showRawLogs, showRuntimeErrors, transport } = parsePreviewPageRequest(req);
+    const { url, secret, showRawLogs, showRuntimeErrors, transport } = parsePreviewPageRequest(req);
     const nonce = randomNonce();
 
     if (!secret) {
@@ -67,7 +61,8 @@ Deno.serve(async (req) => {
       );
     }
 
-    if (!isValidPreviewSecretFormat(secret)) {
+    const lookupSecret = await resolvePreviewSecretLookup(secret);
+    if (!lookupSecret) {
       return htmlPreviewError({
         code: "preview_payload_invalid",
         nonce,
@@ -75,20 +70,11 @@ Deno.serve(async (req) => {
         message: "Preview token has an invalid format.",
       });
     }
-    if (!isHashedPreviewSecret(secret)) {
-      return htmlPreviewError({
-        code: "preview_payload_invalid",
-        nonce,
-        title: "Invalid preview token",
-        message: "Preview token must be a hashed secret token.",
-      });
-    }
 
-    const recordResult = await fetchPreviewRecord(secret);
-    if (!recordResult.ok) {
-      const lookupErrorCode = (recordResult as { ok: false; code: Parameters<typeof previewPageErrorResponse>[0]["code"] }).code;
+    const recordResult = await fetchPreviewRecord(lookupSecret);
+    if (recordResult.ok === false) {
       return previewPageErrorResponse({
-        code: lookupErrorCode,
+        code: recordResult.code,
         nonce,
       });
     }
@@ -104,7 +90,11 @@ Deno.serve(async (req) => {
     }
 
     if (isExpired(record.expires_at)) {
-      await deletePreviewRecord(secret);
+      try {
+        await deleteExpiredPreviewRecord(record);
+      } catch {
+        console.warn("[preview_page] expired record cleanup failed");
+      }
       return htmlPreviewError({
         code: "preview_expired",
         nonce,
@@ -136,23 +126,17 @@ Deno.serve(async (req) => {
         ? (record.meta as PreviewMeta).template
         : undefined;
 
-    const safeToggleSecret = !headerSecret
-      ? undefined
-      : isHashedPreviewSecret(secret)
-        ? secret.trim()
-        : await hashPreviewSecret(secret);
-
     const logsToggleUrl = withToggleUrl({
       baseUrl: url,
       showRawLogs: !showRawLogs,
       showRuntimeErrors,
-      secretHash: safeToggleSecret,
+      accessToken: secret,
     });
     const runtimeErrorsToggleUrl = withToggleUrl({
       baseUrl: url,
       showRawLogs,
       showRuntimeErrors: !showRuntimeErrors,
-      secretHash: safeToggleSecret,
+      accessToken: secret,
     });
 
     const page = renderPage({
@@ -171,23 +155,15 @@ Deno.serve(async (req) => {
     });
 
     const ms = Date.now() - started;
-    const fileCount = countPreviewFiles(record);
-    const safeName = sanitizeErrorText(record.name ?? "?");
+    const fileCount = Object.keys(record.files).length;
     console.warn(
-      `[preview_page] ip=${ip} name=${safeName} files=${fileCount} bytes=${fileBytes} logs=${showRawLogs ? "on" : "off"} runtimeErrors=${showRuntimeErrors ? "on" : "off"} ms=${ms}`,
+      `[preview_page] files=${fileCount} bytes=${fileBytes} logs=${showRawLogs ? "on" : "off"} runtimeErrors=${showRuntimeErrors ? "on" : "off"} ms=${ms}`,
     );
 
     return renderPreviewResponse({ page, nonce });
   } catch (e) {
-    const safeError = sanitizeErrorText(e instanceof Error ? e.message : String(e));
-    console.error("[preview_page] error:", safeError);
-    return previewPageErrorResponse({
-      code: classifyPreviewPageUnexpectedError(e),
-      nonce: randomNonce(),
-    });
+    const code = classifyPreviewPageUnexpectedError(e);
+    console.error("[preview_page] error:", code);
+    return previewPageErrorResponse({ code, nonce: randomNonce() });
   }
 });
-
-function countPreviewFiles(record: PreviewRecord): number {
-  return record.files ? Object.keys(record.files).length : 0;
-}

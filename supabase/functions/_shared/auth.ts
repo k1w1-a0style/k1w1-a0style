@@ -10,6 +10,7 @@ export {
   getJwtPayload,
   resolveVerifiedJwtActor,
   requireVerifiedJwt,
+  requireVerifiedJwtWithActor,
   requireJwtRole,
   requireWorkflowOperatorJwtRole,
   requireWorkflowOperatorJwtRoleWithVerifiedActor,

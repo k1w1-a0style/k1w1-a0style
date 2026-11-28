@@ -292,7 +292,7 @@ describe("usePreview server contract", () => {
     expect(payload?.files["/src/index.tsx"]).toBeTruthy();
   });
 
-  test("uses canonical ops file materialization for preview payload instead of raw source snapshot", async () => {
+  test("preserves explicit Expo configuration in the remote preview payload", async () => {
     mockFetch.mockResolvedValue({
       ok: true,
       status: 200,
@@ -328,8 +328,11 @@ describe("usePreview server contract", () => {
     const payload = fetchOpts?.body ? JSON.parse(fetchOpts.body) : null;
     const appJson = JSON.parse(payload?.files?.["/app.json"]?.contents ?? "{}");
 
-    expect(appJson.expo?.name).toBe("Canonical Preview App");
-    expect(appJson.expo?.slug).toBe("canonical-preview-app");
+    expect(appJson.expo).toEqual({
+      name: "Old Name",
+      slug: "old-slug",
+      android: { package: "com.example.old" },
+    });
   });
 
   test("keeps preview payload non-empty via canonical materialization even when raw files are filtered", async () => {
@@ -347,6 +350,8 @@ describe("usePreview server contract", () => {
     const { result } = renderHook((projectData: ProjectData | null) => usePreview(projectData), {
       initialProps: {
         ...baseProject,
+        name: "Canonical Preview App",
+        slug: "canonical-preview-app",
         files: [{ path: "node_modules/demo/index.ts", content: "export default 1;" }],
       },
     });
@@ -358,7 +363,12 @@ describe("usePreview server contract", () => {
     const fetchOpts = mockFetch.mock.calls.at(-1)?.[1] as { body?: string } | undefined;
     const payload = fetchOpts?.body ? JSON.parse(fetchOpts.body) : null;
     expect(mockFetch).toHaveBeenCalledTimes(1);
-    expect(payload?.files?.["/app.json"]).toBeTruthy();
+    expect(payload?.files?.["/node_modules/demo/index.ts"]).toBeUndefined();
+    const appJson = JSON.parse(payload?.files?.["/app.json"]?.contents ?? "{}");
+    expect(appJson.expo).toMatchObject({
+      name: "Canonical Preview App",
+      slug: "canonical-preview-app",
+    });
     expect(mockBuildSandpackHtml).not.toHaveBeenCalled();
   });
 

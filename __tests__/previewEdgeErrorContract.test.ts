@@ -6,7 +6,6 @@ import {
   jsonPreviewError as jsonSavePreviewError,
 } from "../supabase/functions/save_preview/helpers";
 import {
-  buildPreviewSecretCandidates,
   classifyPreviewPageUnexpectedError,
   classifyPreviewRecordLookupFailure,
   htmlPreviewError,
@@ -70,13 +69,11 @@ describe("preview edge error contract", () => {
 
     const fetchPreviewRecordSource = source.slice(
       source.indexOf("async function fetchPreviewRecord"),
-      source.indexOf("async function deletePreviewRecord"),
+      source.indexOf("async function deleteExpiredPreviewRecord"),
     );
 
     expect(fetchPreviewRecordSource.indexOf("headers = supabaseHeaders();")).toBeGreaterThan(-1);
     expect(fetchPreviewRecordSource.indexOf("fetchWithTimeout(restUrl")).toBeGreaterThan(-1);
-    expect(fetchPreviewRecordSource).toContain("findFirstByPreviewSecretCandidates<PreviewRecord[]>");
-    expect(fetchPreviewRecordSource).toContain("async (candidate) => {");
     expect(fetchPreviewRecordSource.indexOf("headers = supabaseHeaders();")).toBeLessThan(
       fetchPreviewRecordSource.indexOf("fetchWithTimeout(restUrl"),
     );
@@ -99,56 +96,14 @@ describe("preview edge error contract", () => {
       path.join(process.cwd(), "supabase/functions/preview_page/index.ts"),
       "utf8",
     );
-    const previewStoreSource = fs.readFileSync(
-      path.join(process.cwd(), "supabase/functions/preview_page/store.ts"),
-      "utf8",
-    );
-    const previewRequestSource = fs.readFileSync(
-      path.join(process.cwd(), "supabase/functions/preview_page/request.ts"),
-      "utf8",
-    );
-
     expect(savePreviewSource).toContain("/functions/v1/preview_page?transport=fragment");
-    expect(savePreviewSource).toContain("#secret=${encodeURIComponent(storedSecret)}");
-    expect(savePreviewSource).toContain("hashPreviewSecret(secret)");
-    expect(previewRequestSource).toContain('const headerSecret = req.headers.get("x-k1w1-preview-secret") ?? ""');
-    expect(previewStoreSource).toContain("findFirstByPreviewSecretCandidates<PreviewRecord[]>");
-    expect(previewStoreSource).toContain("deleteByPreviewSecretCandidates(secret");
     expect(previewPageSource).not.toContain("const querySecret =");
     expect(previewPageSource).not.toContain("renderLegacyQuerySecretBridgePage");
-    expect(previewPageSource).not.toContain('current.searchParams.delete("secret")');
     expect(previewPageSource).toContain("renderFragmentBootstrapPage");
     expect(previewPageSource).toContain('if (req.method !== "GET" && req.method !== "HEAD")');
-    expect(previewPageSource).toContain("isValidPreviewSecretFormat(secret)");
-    expect(previewPageSource).toContain("if (!isHashedPreviewSecret(secret))");
-    expect(previewPageSource).toContain("isHashedPreviewSecret(secret)");
-    expect(previewPageSource).toContain("if (isExpired(record.expires_at))");
-    expect(previewPageSource).toContain("if (!isPreviewTtlValid(record.created_at, record.expires_at))");
     expect(previewPageSource).toContain("Missing preview secret header.");
     expect(previewPageSource).toContain('code: "preview_payload_invalid"');
     expect(previewPageSource).not.toContain("preview_invalid_payload");
-  });
-
-  it("builds secret candidates as hash-only for strict preview secret gating", async () => {
-    const candidates = await buildPreviewSecretCandidates("abc123-preview-secret");
-    expect(candidates).toHaveLength(1);
-    expect(candidates[0]).toMatch(/^psh_v1_/);
-  });
-
-  it("keeps expiry cleanup aligned with hash-only preview rows", () => {
-    const previewStoreSource = fs.readFileSync(
-      path.join(process.cwd(), "supabase/functions/preview_page/store.ts"),
-      "utf8",
-    );
-
-    const deleteSource = previewStoreSource.slice(
-      previewStoreSource.indexOf("async function deletePreviewRecord"),
-      previewStoreSource.indexOf("export function isExpired"),
-    );
-
-    expect(deleteSource).toContain("deleteByPreviewSecretCandidates(secret");
-    expect(deleteSource).toContain("async (candidate) =>");
-    expect(deleteSource).toContain("secret=eq.${encodeURIComponent(candidate)}");
   });
 
   it("classifies preview_page runtime catch failures explicitly and keeps the response safe", async () => {
