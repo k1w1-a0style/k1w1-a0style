@@ -229,16 +229,18 @@ export function useOneClickDeploy(
       if (canonicalFiles.length === 0) readinessReason = "Projekt ist leer – zuerst Dateien erzeugen oder importieren";
       else if (!readiness.ok) readinessReason = readiness.message;
 
-      if (readinessReason) {
-        updateStepScoped("readiness", "fail", readinessReason);
+      if (readinessReason || !readiness.ok) {
+        updateStepScoped("readiness", "fail", readinessReason ?? "Build-Freigabe fehlt.");
         Alert.alert("Build nicht bereit", `${readinessReason}. Bitte Diagnostic + Header-Checks erneut ausfuehren.`);
         return;
       }
 
       if (canonicalFiles.length > 0) {
         const syncState = await getRepoSyncState({
+          projectId: projectData?.id,
           linkedRepo: repoFullName,
           linkedBranch: branchName,
+          remoteHeadSha: readiness.snapshot?.sha,
           files: canonicalFiles,
         }).catch((error: unknown) => {
           logger.warn("[EnhancedBuild] getRepoSyncState failed during one-click deploy readiness", { error });
@@ -247,7 +249,7 @@ export function useOneClickDeploy(
 
         if (!isRunActive()) return;
 
-        if (syncState === "unknown") {
+        if (syncState !== "in_sync" && syncState !== "out_of_sync") {
           const syncReason = "Repo-Sync-Status unklar – bitte zuerst explizit pushen und danach erneut deployen";
           updateStepScoped("readiness", "fail", syncReason);
           Alert.alert("Build nicht bereit", syncReason);

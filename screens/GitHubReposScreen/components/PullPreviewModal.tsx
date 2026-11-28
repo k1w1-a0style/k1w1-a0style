@@ -1,21 +1,14 @@
 import React, { memo, useMemo } from "react";
-import type { ProjectFile } from "../../../shared/types/project";
+import type { PullPreviewState } from "../hooks/useGitHubReposPushPull";
 import { Modal, View, Text, TouchableOpacity, ScrollView, ActivityIndicator } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { theme } from "../../../theme";
 import { styles } from "../styles";
 
-type Preview = {
-  remote: ProjectFile[];
-  conflicts: string[];
-  remoteOnly: string[];
-  updates: string[];
-} | null;
-
 type Props = {
   visible: boolean;
   loading: boolean;
-  preview: Preview;
+  preview: PullPreviewState | null;
   pullProgress: string;
   onCancel: () => void;
   onOverwrite: () => void;
@@ -29,7 +22,7 @@ export const PullPreviewModal = memo(function PullPreviewModal(props: Props) {
 
   const counts = useMemo(() => {
     return {
-      total: preview?.remote?.length || 0,
+      total: preview?.snapshot.files.length || 0,
       conflicts: preview?.conflicts?.length || 0,
       remoteOnly: preview?.remoteOnly?.length || 0,
     };
@@ -60,7 +53,7 @@ export const PullPreviewModal = memo(function PullPreviewModal(props: Props) {
             <Text style={{ fontSize: 14, fontWeight: "900", color: theme.palette.text.primary }}>
               Pull Vorschau
             </Text>
-            <TouchableOpacity style={styles.iconBtn} onPress={onCancel} disabled={loading || !!busy}>
+            <TouchableOpacity style={styles.iconBtn} onPress={onCancel} disabled={!!busy}>
               <Ionicons name="close" size={18} color={theme.palette.text.secondary} />
             </TouchableOpacity>
           </View>
@@ -75,6 +68,12 @@ export const PullPreviewModal = memo(function PullPreviewModal(props: Props) {
               <Text style={{ fontSize: 12, marginTop: 10, color: theme.palette.text.secondary, lineHeight: 18 }}>
                 Remote Dateien: {counts.total} • Konflikte: {counts.conflicts} • Neu: {counts.remoteOnly}
               </Text>
+
+              {preview?.snapshot.status === "partial" && (
+                <Text style={{ fontSize: 12, color: theme.palette.text.secondary }}>
+                  Unvollständiger Download ({preview.snapshot.issues.length} Einschränkungen). Mirror ist deaktiviert.
+                </Text>
+              )}
 
               {showList.length ? (
                 <ScrollView style={{ marginTop: 12, borderRadius: 12, borderWidth: 1, borderColor: theme.palette.border }}>
@@ -142,9 +141,9 @@ export const PullPreviewModal = memo(function PullPreviewModal(props: Props) {
                 </TouchableOpacity>
 
                 <TouchableOpacity
-                  style={[styles.button, styles.buttonDanger, { flex: 1 }, busy && styles.buttonDisabled]}
+                  style={[styles.button, styles.buttonDanger, { flex: 1 }, (busy || preview?.snapshot.status !== "complete") && styles.buttonDisabled]}
                   onPress={onMirror}
-                  disabled={!!busy || !preview}
+                  disabled={!!busy || preview?.snapshot.status !== "complete"}
                 >
                   <Text style={styles.buttonText}>{busy ? "…" : "Full Sync / Mirror"}</Text>
                 </TouchableOpacity>

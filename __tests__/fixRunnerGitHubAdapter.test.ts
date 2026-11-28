@@ -1,8 +1,13 @@
 import { dispatchWorkflowFix, syncPatchToGitHub } from "../screens/DiagnosticScreen/hooks/fixRunnerGitHubAdapter";
 import { makePreflightPatch, makeProjectRef } from "./helpers/preflightTestHelpers";
 
+const mockCommitSha = "a".repeat(40);
 jest.mock("../infra/github/githubService", () => ({
-  applyRepoFilePatchAtomic: jest.fn(async () => undefined),
+  applyRepoFilePatchAtomic: jest.fn(async () => ({ commitSha: mockCommitSha })),
+  getBranchHeadSha: jest.fn(async () => mockCommitSha),
+  compareLocalFilesWithRepo: jest.fn(async () => ({
+    remoteSha: mockCommitSha, isPartial: false, modified: 0, localOnly: 0, remoteOnly: 0,
+  })),
   triggerWorkflow: jest.fn(async () => undefined),
 }));
 
@@ -31,7 +36,9 @@ describe("fixRunnerGitHubAdapter", () => {
     const projectRef = makeProjectRef({
       id: "p1",
       name: "demo",
-      files: [{ path: "app.json", content: "{}" }],
+      linkedRepo: "owner/repo",
+      linkedBranch: "main",
+      files: [{ path: "app.json", content: '{"expo":{"name":"Demo"}}' }],
     });
 
     await syncPatchToGitHub({
@@ -56,14 +63,16 @@ describe("fixRunnerGitHubAdapter", () => {
         ]),
         delete: ["package.json"],
       }),
-      { branch: "main", message: "Diagnostics: Sync" },
+      expect.objectContaining({ branch: "main", message: "Diagnostics: Sync", expectedHeadSha: mockCommitSha }),
     );
     const callPayload = applyRepoFilePatchAtomic.mock.calls[0]?.[2] as {
       upsert?: Array<{ path: string; content: string }>;
     };
     const appJsonEntry = callPayload.upsert?.find((entry) => entry.path === "app.json");
     expect(String(appJsonEntry?.content ?? "")).toMatch(/"expo"/);
-    expect(markRepoSyncSignature).toHaveBeenCalled();
+    expect(markRepoSyncSignature).toHaveBeenCalledWith(expect.objectContaining({
+      projectId: "p1", remoteSha: mockCommitSha, partial: false,
+    }));
   });
 
   test("dispatchWorkflowFix surfaces truthful missing_workflow error on 404", async () => {
@@ -90,7 +99,9 @@ describe("fixRunnerGitHubAdapter", () => {
     const projectRef = makeProjectRef({
       id: "p1",
       name: "demo",
-      files: [{ path: "app.json", content: "{}" }],
+      linkedRepo: "owner/repo",
+      linkedBranch: "main",
+      files: [{ path: "app.json", content: '{"expo":{"name":"Demo"}}' }],
     });
     applyRepoFilePatchAtomic.mockImplementationOnce(async () => {
       projectRef.current = {
@@ -107,7 +118,7 @@ describe("fixRunnerGitHubAdapter", () => {
       linkedRepo: "owner/repo",
       linkedBranch: "main",
       projectRef,
-    })).rejects.toThrow(/während GitHub-Sync geändert/i);
+    })).rejects.toThrow(/seit der Diagnose geändert/i);
 
     expect(markRepoSyncSignature).not.toHaveBeenCalled();
   });

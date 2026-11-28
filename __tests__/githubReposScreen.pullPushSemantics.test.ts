@@ -31,8 +31,9 @@ describe("GitHubReposScreen pull/push semantics helpers", () => {
     const applyPromise = executePullApply({
       localFiles,
       remoteFiles: [{ path: "App.tsx", content: "remote" }],
+      snapshotStatus: "complete",
       strategy: "overwrite",
-      updateProjectFiles: async () => {
+      replaceProjectFiles: async () => {
         order.push("write:start");
         await deferred.promise;
         order.push("write:done");
@@ -63,8 +64,9 @@ describe("GitHubReposScreen pull/push semantics helpers", () => {
       executePullApply({
         localFiles,
         remoteFiles: [{ path: "App.tsx", content: "remote" }],
+        snapshotStatus: "complete",
         strategy: "overwrite",
-        updateProjectFiles: async () => {
+        replaceProjectFiles: async () => {
           order.push("write");
           throw new Error("disk full");
         },
@@ -84,8 +86,9 @@ describe("GitHubReposScreen pull/push semantics helpers", () => {
     const result = await executePullApply({
       localFiles,
       remoteFiles: [{ path: "App.tsx", content: "local" }],
+      snapshotStatus: "complete",
       strategy: "overwrite",
-      updateProjectFiles: jest.fn(async () => undefined),
+      replaceProjectFiles: jest.fn(async () => undefined),
       markSyncSignature: jest.fn(async () => undefined),
       refreshSyncStatus: jest.fn(async () => undefined),
     });
@@ -103,6 +106,7 @@ describe("GitHubReposScreen pull/push semantics helpers", () => {
         { path: "App.tsx", content: "remote-conflict" },
         { path: "README.md", content: "new-file" },
       ],
+      snapshotStatus: "complete",
       strategy: "skipConflicts",
     });
 
@@ -142,6 +146,23 @@ describe("GitHubReposScreen pull/push semantics helpers", () => {
     });
   });
 
+  test("mirror refuses an incomplete snapshot before confirmation or writes", async () => {
+    const replaceProjectFiles = jest.fn();
+    const confirmMirrorDelete = jest.fn();
+    await expect(executePullApply({
+      localFiles,
+      remoteFiles: [],
+      strategy: "mirror",
+      snapshotStatus: "partial",
+      replaceProjectFiles,
+      markSyncSignature: jest.fn(),
+      refreshSyncStatus: jest.fn(),
+      confirmMirrorDelete,
+    })).rejects.toThrow(/vollständigen Remote-Snapshot/);
+    expect(confirmMirrorDelete).not.toHaveBeenCalled();
+    expect(replaceProjectFiles).not.toHaveBeenCalled();
+  });
+
   test("mirror strategy applies explicit delete semantics for local-only files", () => {
     const result = resolvePullApplySemantics({
       localFiles: [
@@ -149,6 +170,7 @@ describe("GitHubReposScreen pull/push semantics helpers", () => {
         { path: "local-only.ts", content: "remove-me" },
       ],
       remoteFiles: [{ path: "App.tsx", content: "remote" }],
+      snapshotStatus: "complete",
       strategy: "mirror",
     });
 
@@ -164,8 +186,9 @@ describe("GitHubReposScreen pull/push semantics helpers", () => {
     const result = await executePullApply({
       localFiles,
       remoteFiles: [{ path: "App.tsx", content: "remote" }],
+      snapshotStatus: "complete",
       strategy: "overwrite",
-      updateProjectFiles: async (files) => {
+      replaceProjectFiles: async (files) => {
         order.push(`write:${files[0]?.content}`);
       },
       markSyncSignature: async () => {

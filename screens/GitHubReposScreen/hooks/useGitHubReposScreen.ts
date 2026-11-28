@@ -33,7 +33,7 @@ export function useGitHubReposScreen(): UseGitHubReposScreenModel {
     clearRecentRepos,
   } = useGitHub();
 
-  const { projectData, updateProjectFiles, setLinkedRepo } = useProject();
+  const { projectData, replaceProjectFiles, setLinkedRepo } = useProject();
 
   // Local project files are the source of truth for what exists "locally" inside the app.
   // Expose them so the RepoScreen can show local↔remote diffs and wire push/pull UX.
@@ -106,6 +106,7 @@ export function useGitHubReposScreen(): UseGitHubReposScreenModel {
   } = useGitHubRepos(token);
 
   const { syncStatus, refreshSyncStatus } = useGitHubReposSyncStatus({
+    projectId: projectData?.id,
     activeRepo,
     activeBranch,
     normalizedLocalFiles,
@@ -236,7 +237,8 @@ export function useGitHubReposScreen(): UseGitHubReposScreenModel {
     activeRepo,
     activeBranch,
     normalizedLocalFiles,
-    updateProjectFiles,
+    project: projectData,
+    replaceProjectFiles,
     refreshSyncStatus,
     pullFromRepo,
     withCoreFiles,

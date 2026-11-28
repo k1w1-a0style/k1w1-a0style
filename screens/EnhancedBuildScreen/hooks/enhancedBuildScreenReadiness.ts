@@ -81,7 +81,7 @@ export function resolveBuildBlockedAction(params: {
       screen: "GitHubRepos",
     };
   }
-  if (repoSyncState === "unknown") {
+  if ((repoSyncState !== "in_sync" && repoSyncState !== "out_of_sync")) {
     return {
       title: "Repo-Sync unklar",
       detail: buildBlockedReason || "Einmal explizit pushen, damit der Sync-Status materialisiert wird.",
@@ -226,12 +226,12 @@ export function createChecklistItems(params: {
     {
       id: "repo_sync",
       label: "Repo-Sync lokal ↔ Repo bekannt",
-      status: !hasRepo || !hasBranch ? "pending" : !hasProjectFiles ? "pending" : repoSyncState === "unknown" ? "fail" : "ok",
+      status: !hasRepo || !hasBranch ? "pending" : !hasProjectFiles ? "pending" : (repoSyncState !== "in_sync" && repoSyncState !== "out_of_sync") ? "fail" : "ok",
       detail: !hasRepo || !hasBranch
         ? "Repo und Branch zuerst wählen"
         : !hasProjectFiles
           ? "Repo-Sync wird relevant, sobald Dateien im Projekt vorhanden sind"
-          : repoSyncState === "unknown"
+          : (repoSyncState !== "in_sync" && repoSyncState !== "out_of_sync")
             ? (repoSyncReason || "Bitte einmal explizit pushen, damit der Sync-Status materialisiert wird")
             : repoSyncState === "out_of_sync"
               ? "Lokale Dateien weichen ab – der Build-Start pusht kontrolliert vor dem Dispatch"

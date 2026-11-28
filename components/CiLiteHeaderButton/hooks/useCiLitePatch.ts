@@ -1,26 +1,27 @@
 // components/CiLiteHeaderButton/hooks/useCiLitePatch.ts
 // Handles: patch validation, application to project + auto-sync to GitHub.
 
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Alert } from "react-native";
 import * as Clipboard from "expo-clipboard";
 
 import { useProject } from "../../../contexts/ProjectContext";
-import { getGitHubToken } from "../../../infra/github/tokenStore";
 import {
-  deleteRepoFile,
-  pushFilesToRepo,
+  applyRepoFilePatchAtomic,
+  compareLocalFilesWithRepo,
+  getBranchHeadSha,
 } from "../../../infra/github/githubService";
 import { normalizePreflightPatch } from "../../ciLite/ciLiteUtils";
-import { validateFileContent, validateFilePath } from "../../../lib/validators";
+import { validateFilePath } from "../../../lib/validators";
+import { applyPatch } from "../../../lib/diagnostics/patchEngine";
 import {
   checkPatchLimits,
   analyzePatchRisk,
   patchTouchedPaths,
 } from "../../../lib/diagnostics/fixSafety";
 import type { PreflightPatch } from "../../../lib/diagnostics/preflightTypes";
-import type { ProjectFile } from "../../../shared/types/project";
-import { markRepoSyncSignature } from "../../../lib/repoSyncOrchestration";
+import type { ProjectData, ProjectFile } from "../../../shared/types/project";
+import { computeProjectFilesSignature, markRepoSyncSignature } from "../../../lib/repoSyncOrchestration";
 import { logger } from "../../../lib/logger";
 
 interface UseCiLitePatchOpts {
@@ -43,7 +44,9 @@ function getErrorMessage(error: unknown, fallback: string): string {
 }
 
 export function useCiLitePatch({ githubRepo, branch }: UseCiLitePatchOpts) {
-  const { projectData, updateProjectFiles, deleteFile } = useProject();
+  const { projectData, replaceProjectFiles } = useProject();
+  const currentTarget = useRef({ projectData, githubRepo, branch });
+  currentTarget.current = { projectData, githubRepo, branch };
 
   const [patchPanelOpen, setPatchPanelOpen] = useState(false);
   const [patchText, setPatchText] = useState<string>("{");
@@ -98,47 +101,63 @@ export function useCiLitePatch({ githubRepo, branch }: UseCiLitePatchOpts) {
     }
   }, [validatePatchText]);
 
-  /** Mirror applied patch to the linked GitHub repo. Non-blocking on failure. */
   const syncPatchToGitHub = useCallback(async (
-    nextMap: Map<string, string>,
-    deletePaths: string[],
+    project: ProjectData,
+    files: ProjectFile[],
     patch: PreflightPatch,
-  ) => {
+  ): Promise<string | null> => {
+    if (!githubRepo || !githubRepo.includes("/")) return null;
+
     try {
-      if (!githubRepo || !githubRepo.includes("/")) return;
-
       const [owner, repo] = githubRepo.split("/");
-      const targetBranch = (branch || "").trim();
-      if (!targetBranch) {
-        throw new Error("Kein Branch verknüpft (Auto-Sync nach Patch).");
-      }
+      const targetBranch = branch.trim();
+      if (!targetBranch) throw new Error("Kein Branch verknüpft (Auto-Sync nach Patch).");
 
-      const tok = await getGitHubToken().catch((error: unknown) => {
-        logger.warn("[CiLitePatch] getGitHubToken failed during auto-sync", { error });
-        return null;
+      const fileSignature = computeProjectFilesSignature(files);
+      const assertContext = () => {
+        const current = currentTarget.current;
+        if (!current.projectData || current.projectData.id !== project.id ||
+            current.githubRepo !== githubRepo || current.branch !== branch ||
+            (current.projectData !== project && computeProjectFilesSignature(current.projectData.files) !== fileSignature)) {
+          throw new Error("Projektstand oder GitHub-Auswahl hat sich seit dem Patch geändert.");
+        }
+      };
+
+      const byPath = new Map(files.map((file) => [file.path, file]));
+      const deletePaths = patch.delete ?? [];
+      const upserts: ProjectFile[] = patchTouchedPaths(patch).flatMap((path) => {
+        const file = byPath.get(path);
+        return file && !deletePaths.includes(path) ? [file] : [];
       });
-      if (!tok) throw new Error("GitHub Token fehlt (Auto-Sync nach Patch).");
+      const expectedHeadSha = await getBranchHeadSha(owner, repo, targetBranch);
+      assertContext();
+      const result = await applyRepoFilePatchAtomic(
+        owner,
+        repo,
+        { upsert: upserts, delete: deletePaths },
+        { branch: targetBranch, expectedHeadSha, message: "CI-Lite: apply patch", assertContext },
+      );
+      if (!result) return null;
 
-      const touched = patchTouchedPaths(patch);
-      const toDelete = new Set(deletePaths);
-
-      const upserts: ProjectFile[] = touched
-        .filter((path) => !toDelete.has(path))
-        .map((path) => ({ path, content: nextMap.get(path) ?? "" }));
-
-      if (upserts.length) await pushFilesToRepo(owner, repo, upserts, targetBranch);
-      for (const path of deletePaths) await deleteRepoFile(owner, repo, path, `Delete ${path}`, targetBranch);
-
-      const files: ProjectFile[] = Array.from(nextMap.entries()).map(([path, content]) => ({ path, content }));
+      const comparison = await compareLocalFilesWithRepo({
+        owner, repo, branch: targetBranch, localFiles: files, maxLocalFiles: 200,
+      }).catch(() => null);
+      assertContext();
+      const provenSync = comparison?.remoteSha === result.commitSha && !comparison.isPartial &&
+        comparison.modified === 0 && comparison.localOnly === 0 && comparison.remoteOnly === 0;
       await markRepoSyncSignature({
+        projectId: project.id,
         linkedRepo: githubRepo,
         linkedBranch: targetBranch,
+        remoteSha: result.commitSha,
+        partial: !provenSync,
         files,
       });
-    } catch (syncErr: unknown) {
-      const message = getErrorMessage(syncErr, "Auto-Sync fehlgeschlagen.");
-      console.warn("[CI Lite] Auto-Sync failed:", message);
-      setPatchInfo((prev) => `${prev || ""}\n\n⚠️ Auto-Sync fehlgeschlagen: ${message}`);
+      return provenSync ? null : "GitHub-Patch gespeichert. Der Gesamtabgleich ist noch offen.";
+    } catch (error: unknown) {
+      const message = getErrorMessage(error, "Auto-Sync fehlgeschlagen.");
+      logger.warn("[CI Lite] Auto-Sync failed", { message });
+      return `Auto-Sync konnte nicht bestätigt werden. ${message}`;
     }
   }, [githubRepo, branch]);
 
@@ -174,48 +193,19 @@ export function useCiLitePatch({ githubRepo, branch }: UseCiLitePatchOpts) {
     const doApply = async () => {
       setPatchBusy(true);
       try {
-        const filesNow = projectData.files || [];
-        const nowMap = new Map(filesNow.map((f) => [f.path, f.content] as const));
-        const touchedPaths = patchTouchedPaths(patch);
-
-        for (const p of touchedPaths) {
-          const v = validateFilePath(p);
-          if (!v.valid || !v.normalized) throw new Error(`Ungültiger Pfad im Patch: ${p}`);
+        if (!replaceProjectFiles) throw new Error("Projektdateien können nicht atomar ersetzt werden.");
+        for (const path of patchTouchedPaths(patch)) {
+          const validation = validateFilePath(path);
+          if (!validation.valid || validation.normalized !== path) throw new Error(`Ungültiger Pfad im Patch: ${path}`);
         }
+        const nextFiles = await applyPatch(projectData.files, patch);
+        await replaceProjectFiles(nextFiles, (current) =>
+          current === projectData && currentTarget.current.githubRepo === githubRepo &&
+          currentTarget.current.branch === branch,
+        );
 
-        const nextMap = new Map(nowMap);
-
-        for (const u of patch.upsert ?? []) {
-          const pv = validateFilePath(u.path);
-          if (!pv.valid || !pv.normalized) throw new Error(`Ungültiger Pfad im Patch: ${u.path}`);
-          const cv = validateFileContent(u.content ?? "");
-          if (!cv.valid) throw new Error(`Ungültiger File-Content für ${u.path}: ${cv.error ?? "invalid"}`);
-          nextMap.set(pv.normalized, u.content ?? "");
-        }
-
-        const deletePaths = (patch.delete ?? [])
-          .map((p) => { const pv = validateFilePath(p); return pv.valid && pv.normalized ? pv.normalized : null; })
-          .filter(Boolean) as string[];
-
-        for (const p of deletePaths) nextMap.delete(p);
-
-        if (patch.jsonMerge?.length) {
-          const { applyJsonMergePatchSafe } = await import("../../../lib/diagnostics/smartPatch");
-          const merged = await applyJsonMergePatchSafe(
-            Array.from(nextMap.entries()).map(([path, content]) => ({ path, content })),
-            patch.jsonMerge,
-          );
-          nextMap.clear();
-          for (const f of merged) nextMap.set(f.path, f.content);
-        }
-
-        for (const p of deletePaths) await deleteFile(p);
-        await updateProjectFiles(Array.from(nextMap.entries()).map(([path, content]) => ({ path, content })));
-
-        // Auto-sync to GitHub
-        await syncPatchToGitHub(nextMap, deletePaths, patch);
-
-        setPatchInfo(`✅ Patch applied.\n${summary}`);
+        const syncNote = await syncPatchToGitHub(projectData, nextFiles, patch);
+        setPatchInfo(`✅ Patch lokal gespeichert.\n${summary}${syncNote ? `\n\n⚠️ ${syncNote}` : ""}`);
       } catch (error: unknown) {
         const msg = getErrorMessage(error, "Patch konnte nicht angewendet werden.");
         setPatchInfo(msg);
@@ -240,7 +230,7 @@ export function useCiLitePatch({ githubRepo, branch }: UseCiLitePatchOpts) {
         ],
       );
     });
-  }, [projectData, patchBusy, validatePatchText, deleteFile, updateProjectFiles, syncPatchToGitHub]);
+  }, [projectData, patchBusy, validatePatchText, replaceProjectFiles, syncPatchToGitHub, githubRepo, branch]);
 
   return {
     patchPanelOpen, setPatchPanelOpen,

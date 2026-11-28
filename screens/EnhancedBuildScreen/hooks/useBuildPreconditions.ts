@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useFocusEffect } from "@react-navigation/native";
 
 import type { BuildProfile } from "../types";
-import { getExpoToken, getGitHubToken, getWorkflowAdminKey } from "../../../infra/github/githubService";
+import { getBranchHeadSha, getExpoToken, getGitHubToken, getWorkflowAdminKey } from "../../../infra/github/githubService";
 import { readBuildReadinessState } from "./buildReadinessState";
 import type { VerificationContractState } from "../../../lib/status/verificationContract";
 import { readSigningKeyGateState } from "./signingKeyGate";
@@ -193,11 +193,15 @@ export function useBuildPreconditions(
       return;
     }
 
+    const [owner, repo] = repoFullName.split("/");
+    const remoteHead = Promise.resolve().then(() => getBranchHeadSha(owner, repo, branchName));
+    const remoteHeadResult = remoteHead.catch(() => null);
     try {
       const readiness = await readBuildReadinessState({
         repoFullName,
         branchName,
         projectFiles: canonicalFiles,
+        deps: { readBranchHeadSha: () => remoteHead },
       });
       applyIfCurrent(() => {
         setHasDiagOk(readiness.hasDiagOk);
@@ -229,8 +233,10 @@ export function useBuildPreconditions(
     if (hasFiles) {
       try {
         syncState = await getRepoSyncState({
+          projectId: projectData?.id,
           linkedRepo: repoFullName,
           linkedBranch: branchName,
+          remoteHeadSha: await remoteHeadResult,
           files: canonicalFiles,
         });
       } catch (error: unknown) {
@@ -244,7 +250,14 @@ export function useBuildPreconditions(
         ? "repo_sync_unknown: Repo-Sync-Status konnte nicht sicher gelesen werden (Read-/Sync-Fehler) – bitte explizit pushen und erneut prüfen"
         : syncState === "out_of_sync"
           ? "Lokale Änderungen werden beim Build-Start kontrolliert gepusht"
-          : null;
+          : syncState === "in_sync"
+            ? null
+            : {
+              remote_changed: "Remote-Branch wurde geändert. Bitte vor dem Build abgleichen.",
+              both_changed: "Lokaler und Remote-Stand wurden geändert. Bitte zuerst Konflikte klären.",
+              conflict: "Lokale Dateivarianten kollidieren. Bitte Konflikte vor dem Build klären.",
+              partial: "Nur ein Teil der Dateien wurde synchronisiert. Bitte den Gesamtabgleich prüfen.",
+            }[syncState];
     applyIfCurrent(() => {
       setHasProjectFiles(hasFiles);
       setProjectFilesReason(filesReason);

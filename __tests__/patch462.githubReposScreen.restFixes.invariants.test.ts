@@ -12,7 +12,8 @@ describe("Patch 462 GitHubReposScreen rest-fixes invariants", () => {
     const src = read("screens/GitHubReposScreen/hooks/useGitHubReposSyncStatus.ts");
 
     expect(src).toContain("const syncStatusRunRef = useRef(0);");
-    expect(src).toContain("if (runId !== syncStatusRunRef.current) return;");
+    expect(src).toContain("runId === syncStatusRunRef.current");
+    expect(src).toContain("current.projectId === projectId");
   });
 
   it("keeps default branch after repo creation when GitHub provides one", () => {

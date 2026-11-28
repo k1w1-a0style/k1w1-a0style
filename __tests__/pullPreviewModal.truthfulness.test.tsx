@@ -1,5 +1,6 @@
 import React from "react";
 import { render } from "@testing-library/react-native";
+import { makeProjectData } from "./helpers/projectTestHelpers";
 import { PullPreviewModal } from "../screens/GitHubReposScreen/components/PullPreviewModal";
 
 describe("PullPreviewModal truthfulness copy", () => {
@@ -15,7 +16,12 @@ describe("PullPreviewModal truthfulness copy", () => {
         onSkipConflicts={() => undefined}
         onMirror={() => undefined}
         preview={{
-          remote: [{ path: "App.tsx", content: "x" }],
+          snapshot: {
+            status: "complete", repo: "owner/repo", branch: "main", commitSha: "a".repeat(40),
+            files: [{ path: "App.tsx", content: "x" }], issues: [],
+          },
+          project: makeProjectData(),
+          scope: "test",
           conflicts: ["App.tsx"],
           remoteOnly: ["README.md"],
           updates: [],

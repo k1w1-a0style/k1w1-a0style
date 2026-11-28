@@ -46,8 +46,12 @@ export const normalizePatchUpserts = (upserts: ProjectFile[]): NormalizedRepoFil
 
 export const normalizePatchDeletes = (deletes: string[]): string[] => {
   return [...deletes]
-    .map((path) => normalizeRepoPath(String(path || "").trim()))
-    .filter((path): path is string => !!path)
+    .map((path) => {
+      const originalPath = String(path || "").trim();
+      const normalized = normalizeRepoPath(originalPath);
+      if (!normalized) throw new Error(`Ungültiger Repo-Pfad: ${originalPath}`);
+      return normalized;
+    })
     .filter((path) => !path.startsWith(".github/workflows/") || MANAGED_WORKFLOWS.has(path))
     .sort((a, b) => a.localeCompare(b));
 };

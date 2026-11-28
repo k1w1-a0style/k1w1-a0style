@@ -1,5 +1,5 @@
 import { Buffer } from "buffer";
-import { ensureBuffer } from "../crypto";
+import { encodeGitHubFileContent } from "../crypto";
 
 const sha1Hex = (input: Uint8Array): string => {
   const bytes = new Uint8Array(input);
@@ -71,8 +71,7 @@ const sha1Hex = (input: Uint8Array): string => {
 };
 
 export const encodeGitBlobContentSha = (content: string): string => {
-  ensureBuffer();
-  const body = Buffer.from(String(content ?? ""), "utf8");
+  const body = Buffer.from(encodeGitHubFileContent(content), "base64");
   const header = Buffer.from(`blob ${body.length}\0`, "utf8");
   return sha1Hex(Buffer.concat([header, body]));
 };

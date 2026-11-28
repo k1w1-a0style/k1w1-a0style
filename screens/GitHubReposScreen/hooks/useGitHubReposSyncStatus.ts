@@ -3,9 +3,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { MutableRefObject } from "react";
 import { compareLocalFilesWithRepo } from "../../../infra/github/githubService";
 import { resolveSyncStatusPrecheck } from "./useGitHubReposScreenHelpers";
+import { getRepoSyncState, markRepoSyncSignature, type RepoSyncState } from "../../../lib/repoSyncOrchestration";
 import type { ProjectFile } from "../../../shared/types/project";
 
 export type SyncStatus = {
+  state: RepoSyncState;
   checking: boolean;
   modified: number;
   localOnly: number;
@@ -21,6 +23,7 @@ export type SyncStatus = {
 };
 
 export const EMPTY_SYNC_STATUS: SyncStatus = {
+  state: "unknown",
   checking: false,
   modified: 0,
   localOnly: 0,
@@ -36,6 +39,7 @@ export const EMPTY_SYNC_STATUS: SyncStatus = {
 };
 
 type Deps = {
+  projectId?: string | null;
   activeRepo: string | null;
   activeBranch: string | null;
   normalizedLocalFiles: ProjectFile[];
@@ -43,16 +47,24 @@ type Deps = {
 };
 
 export function useGitHubReposSyncStatus(deps: Deps) {
-  const { activeRepo, activeBranch, normalizedLocalFiles, isMountedRef } = deps;
+  const { projectId, activeRepo, activeBranch, normalizedLocalFiles } = deps;
 
   const [syncStatus, setSyncStatus] = useState<SyncStatus>(EMPTY_SYNC_STATUS);
   const syncStatusRunRef = useRef(0);
+  const selectionRef = useRef(deps);
+  selectionRef.current = deps;
 
   const refreshSyncStatus = useCallback(async () => {
+    const { projectId, activeRepo, activeBranch, normalizedLocalFiles, isMountedRef } = selectionRef.current;
     const runId = ++syncStatusRunRef.current;
+    const stillCurrent = () => {
+      const current = selectionRef.current;
+      return isMountedRef.current && runId === syncStatusRunRef.current &&
+        current.projectId === projectId && current.activeRepo === activeRepo &&
+        current.activeBranch === activeBranch && current.normalizedLocalFiles === normalizedLocalFiles;
+    };
     const commitSyncStatus = (next: SyncStatus) => {
-      if (!isMountedRef.current) return;
-      if (runId !== syncStatusRunRef.current) return;
+      if (!stillCurrent()) return;
       setSyncStatus(next);
     };
 
@@ -93,11 +105,23 @@ export function useGitHubReposSyncStatus(deps: Deps) {
           ? `Nur ${stats.checkedLocalFiles}/${stats.totalLocalFiles} lokale Dateien geprüft (lokales Limit aktiv). Kein Full-Sync-Schluss möglich.`
           : "Vergleich enthält unsichere Zählungen (z. B. Hash-Fehler). Kein Full-Sync-Schluss möglich."
         : null;
-      commitSyncStatus({ checking: false, ...stats, partialReason, checkedAt: Date.now() });
+      if (!stillCurrent()) return;
+      let state: RepoSyncState = stats.isPartial ? "partial" : "unknown";
+      if (!stats.isPartial && /^[0-9a-f]{40}$/i.test(stats.remoteSha)) {
+        const selection = { projectId, linkedRepo: activeRepo, linkedBranch: branch, files: normalizedLocalFiles };
+        if (stats.modified === 0 && stats.localOnly === 0 && stats.remoteOnly === 0 && stats.error === 0) {
+          state = "in_sync";
+          await markRepoSyncSignature({ ...selection, remoteSha: stats.remoteSha }).catch(() => undefined);
+        } else {
+          state = await getRepoSyncState({ ...selection, remoteHeadSha: stats.remoteSha });
+          if (state === "in_sync") state = "conflict";
+        }
+      }
+      commitSyncStatus({ checking: false, ...stats, state, partialReason, checkedAt: Date.now() });
     } catch {
       commitSyncStatus({ ...EMPTY_SYNC_STATUS, checking: false, error: 1, checkedAt: Date.now() });
     }
-  }, [activeRepo, activeBranch, normalizedLocalFiles, isMountedRef]);
+  }, []);
 
   useEffect(() => {
     if (!activeRepo) {
@@ -105,7 +129,7 @@ export function useGitHubReposSyncStatus(deps: Deps) {
       return;
     }
     void refreshSyncStatus();
-  }, [activeRepo, activeBranch, refreshSyncStatus]);
+  }, [projectId, activeRepo, activeBranch, normalizedLocalFiles, refreshSyncStatus]);
 
   return {
     syncStatus,

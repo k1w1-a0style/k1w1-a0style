@@ -7,8 +7,9 @@ describe("CI Lite Patch sync invariants", () => {
 
     expect(src).toContain("const syncPatchToGitHub = useCallback(async (");
     expect(src).toContain("const upserts: ProjectFile[]");
-    expect(src).toContain("const files: ProjectFile[]");
-    expect(src).toContain("pushFilesToRepo(owner, repo, upserts, targetBranch)");
+    expect(src).toContain("files: ProjectFile[]");
+    expect(src).toContain("applyRepoFilePatchAtomic(");
+    expect(src).toContain("branch: targetBranch, expectedHeadSha");
     expect(src).not.toContain(`pushFilesToRepo(owner, repo, ${objectFieldCastSnippet("upserts")}, targetBranch)`);
     expect(src).not.toContain(objectFieldCastSnippet("{ path, content }"));
   });

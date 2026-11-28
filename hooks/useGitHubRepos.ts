@@ -129,6 +129,7 @@ export const useGitHubRepos = (
       repo: string,
       onProgress?: (message: string) => void,
       branchOverride?: string | null,
+      signal?: AbortSignal,
     ) => {
       if (!token) return null;
 
@@ -140,8 +141,10 @@ export const useGitHubRepos = (
           onProgress,
           branchOverride,
           callbacks,
+          signal,
         });
       } catch (e: unknown) {
+        if (signal?.aborted) return null;
         logger.error("[useGitHubRepos] Pull error:", e);
         const errorMsg = getErrorMessage(e, "Fehler beim Laden der Dateien.");
         callbacks?.onPullError?.(errorMsg);

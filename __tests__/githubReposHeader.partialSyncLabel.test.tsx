@@ -61,4 +61,22 @@ describe("GitHubRepos Header partial sync label", () => {
 
     expect(getByText("dirty ≥3")).toBeTruthy();
   });
+  it("leaves failed comparisons unknown even when every counter is zero", () => {
+    const { getByText, queryByText } = render(
+      <HeaderSection
+        userLogin="alice"
+        activeRepo="owner/repo"
+        activeBranch="main"
+        onNewRepo={() => undefined}
+        onRefresh={() => undefined}
+        syncStatus={{
+          state: "unknown", checking: false, modified: 0, localOnly: 0, remoteOnly: 0,
+          skipped: 0, error: 1, checkedLocalFiles: 0, totalLocalFiles: 0,
+          isPartial: false, partialReason: null, countsAreLowerBounds: false, checkedAt: Date.now(),
+        }}
+      />,
+    );
+    expect(getByText("unbekannt")).toBeTruthy();
+    expect(queryByText("synchron")).toBeNull();
+  });
 });

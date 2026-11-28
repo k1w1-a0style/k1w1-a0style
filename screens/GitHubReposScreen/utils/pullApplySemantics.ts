@@ -1,5 +1,4 @@
 import { computeProjectFilesSignature } from "../../../lib/repoSyncOrchestration";
-import { validateFilePath } from "../../../lib/validators";
 import type { ProjectFile } from "../../../shared/types/project";
 
 export type PullApplyStrategy = "overwrite" | "skipConflicts" | "mirror";
@@ -29,46 +28,23 @@ export function shouldConfirmMirrorDelete(params: {
   return params.strategy === "mirror" && params.semantics.summary.localOnlyCount > 0;
 }
 
-const basenameLower = (path: string): string => {
-  const normalized = String(path || "").replace(/\\/g, "/").trim();
-  const parts = normalized.split("/").filter(Boolean);
-  return String(parts[parts.length - 1] || normalized).toLowerCase();
-};
-
-const buildRemoteNestedBasenames = (remoteFiles: ProjectFile[]): Set<string> => {
-  const names = new Set<string>();
-  for (const file of remoteFiles) {
-    const path = String(file?.path ?? "").trim();
-    if (!path || !path.includes("/")) continue;
-    const base = basenameLower(path);
-    if (base) names.add(base);
-  }
-  return names;
-};
-
-const isInvalidLegacyRootDuplicate = (path: string, remoteNestedBasenames: Set<string>): boolean => {
-  const normalizedPath = String(path || "").trim();
-  if (!normalizedPath || normalizedPath.includes("/")) return false;
-  const base = basenameLower(normalizedPath);
-  if (!base || !remoteNestedBasenames.has(base)) return false;
-  return !validateFilePath(normalizedPath).valid;
-};
-
 export function resolvePullApplySemantics(params: {
   localFiles: ProjectFile[];
   remoteFiles: ProjectFile[];
   strategy: PullApplyStrategy;
+  snapshotStatus: "complete" | "partial";
 }): PullApplySemantics {
   const localFiles = Array.isArray(params.localFiles) ? params.localFiles : [];
   const remoteFiles = Array.isArray(params.remoteFiles) ? params.remoteFiles : [];
   const strategy = params.strategy;
-  const remoteNestedBasenames = buildRemoteNestedBasenames(remoteFiles);
+  if (strategy === "mirror" && params.snapshotStatus !== "complete") {
+    throw new Error("Mirror erfordert einen vollständigen Remote-Snapshot.");
+  }
 
   const localMap = new Map<string, ProjectFile>();
   for (const file of localFiles) {
     const path = String(file?.path ?? "").trim();
     if (!path) continue;
-    if (isInvalidLegacyRootDuplicate(path, remoteNestedBasenames)) continue;
     localMap.set(path, { path, content: String(file?.content ?? "") });
   }
 
@@ -100,9 +76,7 @@ export function resolvePullApplySemantics(params: {
   for (const [path, localFile] of localMap.entries()) {
     const missingRemote = !remoteMap.has(path);
     if (missingRemote) localOnlyCount += 1;
-    if (!missingRemote || strategy !== "mirror") {
-      if (missingRemote) mergedFiles.push(localFile);
-    }
+    if (missingRemote && strategy !== "mirror") mergedFiles.push(localFile);
   }
   for (const [path, remoteFile] of remoteMap.entries()) {
     const localFile = localMap.get(path);
@@ -118,7 +92,8 @@ export function resolvePullApplySemantics(params: {
   const localAfterSig = computeProjectFilesSignature(mergedFiles);
   const localWriteRequired = localBeforeSig !== localAfterSig;
   const skippedConflictCount = strategy === "skipConflicts" ? conflictCount : 0;
-  const partial = skippedConflictCount > 0;
+  const partial = skippedConflictCount > 0 || params.snapshotStatus !== "complete" ||
+    (strategy !== "mirror" && localOnlyCount > 0);
 
   if (partial) {
     return {
@@ -128,8 +103,8 @@ export function resolvePullApplySemantics(params: {
       shouldMarkSyncSignature: false,
       messageTitle: "⚠️ Pull teilweise angewendet",
       messageBody: localWriteRequired
-        ? "Remote-Änderungen ohne Konflikt wurden übernommen. Konflikte blieben lokal unverändert und der Sync bleibt absichtlich nicht als vollständig markiert."
-        : "Es wurden nur Konflikte erkannt und übersprungen. Lokal wurde nichts geändert; der Repo-Stand gilt weiterhin nicht als vollständig synchronisiert.",
+        ? "Die gewählten Remote-Dateien wurden übernommen. Der resultierende Stand ist teilweise synchronisiert."
+        : "Der lokale Stand blieb unverändert. Der Abgleich ist teilweise synchronisiert.",
       summary: {
         remoteCount: remoteMap.size,
         conflictCount,
@@ -207,8 +182,10 @@ export async function executePullApply(params: {
   localFiles: ProjectFile[];
   remoteFiles: ProjectFile[];
   strategy: PullApplyStrategy;
-  updateProjectFiles: (files: ProjectFile[]) => Promise<void>;
-  markSyncSignature: (files: ProjectFile[]) => Promise<void>;
+  snapshotStatus: "complete" | "partial";
+  replaceProjectFiles: (files: ProjectFile[]) => Promise<void>;
+  verifySnapshot?: () => Promise<void>;
+  markSyncSignature: (files: ProjectFile[], partial: boolean) => Promise<void>;
   refreshSyncStatus: () => Promise<void>;
   confirmMirrorDelete?: (semantics: PullApplySemantics) => Promise<boolean>;
 }): Promise<PullApplySemantics> {
@@ -216,6 +193,7 @@ export async function executePullApply(params: {
     localFiles: params.localFiles,
     remoteFiles: params.remoteFiles,
     strategy: params.strategy,
+    snapshotStatus: params.snapshotStatus,
   });
 
   if (shouldConfirmMirrorDelete({ strategy: params.strategy, semantics })) {
@@ -225,17 +203,20 @@ export async function executePullApply(params: {
     }
   }
 
-  if (semantics.localWriteRequired) {
-    await params.updateProjectFiles(semantics.mergedFiles);
-  }
+  if (params.verifySnapshot) await params.verifySnapshot();
+  if (semantics.localWriteRequired) await params.replaceProjectFiles(semantics.mergedFiles);
 
-  if (semantics.shouldMarkSyncSignature) {
-    await params.markSyncSignature(semantics.mergedFiles);
-  }
-
-  if (semantics.localWriteRequired || semantics.shouldMarkSyncSignature) {
+  try {
+    await params.markSyncSignature(semantics.mergedFiles, !semantics.shouldMarkSyncSignature);
     await params.refreshSyncStatus();
+    return semantics;
+  } catch {
+    return {
+      ...semantics,
+      outcome: "partial",
+      shouldMarkSyncSignature: false,
+      messageTitle: "⚠️ Pull mit offenem Sync-Status",
+      messageBody: `${semantics.messageBody} Der Sync-Status konnte nicht aktualisiert werden.`,
+    };
   }
-
-  return semantics;
 }

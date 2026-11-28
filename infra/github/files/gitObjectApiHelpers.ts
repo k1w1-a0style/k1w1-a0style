@@ -8,6 +8,7 @@ import type {
   GitHubBranchPayload,
   GitHubCommitPayload,
   GitHubMessagePayload,
+  GitHubTreeEntryPayload,
   GitHubTreePayload,
   RepoBlobEntry,
 } from "./types";
@@ -15,7 +16,8 @@ import type {
 const BASE64_PREFIX = "base64:";
 type GitHubJson = GitHubCommitPayload & GitHubBranchPayload & GitHubMessagePayload & GitHubTreePayload;
 
-const validateProjectBase64Content = (content: string, path: string) => {
+export const validateProjectBase64Content = (content: string, path: string) => {
+  if (!content.startsWith(BASE64_PREFIX)) return;
   const payload = content.slice(BASE64_PREFIX.length).trim();
   if (!payload) {
     throw new Error(`Binärdatei ohne Base64-Daten: ${path}`);
@@ -32,8 +34,10 @@ const createGitHubJsonRequest = async (params: {
   body?: Record<string, unknown>;
   errorMessage: (status: number, message?: string) => string;
   onStatusError?: (status: number) => Error | null;
+  assertContext?: () => void;
 }): Promise<GitHubJson> => {
   await githubLimiter.checkLimit();
+  params.assertContext?.();
   const response = await fetchGitHub(params.url, {
     method: params.method,
     headers: params.headers,
@@ -56,9 +60,7 @@ export const createBlobFromProjectContent = async (
   headers: Record<string, string>,
 ): Promise<string> => {
   const raw = String(content ?? "");
-  if (raw.startsWith(BASE64_PREFIX)) {
-    validateProjectBase64Content(raw, path);
-  }
+  validateProjectBase64Content(raw, path);
 
   const blobJson = await createGitHubJsonRequest({
     url: githubApiUrl(`/repos/${owner}/${repo}/git/blobs`),
@@ -117,6 +119,7 @@ export const commitTreeAndUpdateRef = async (params: {
   baseTreeSha: string;
   message: string;
   treeEntries: Array<Record<string, unknown>>;
+  assertContext?: () => void;
 }) => {
   const createTreeJson = await createGitHubJsonRequest({
     url: githubApiUrl(`/repos/${params.owner}/${params.repo}/git/trees`),
@@ -138,64 +141,59 @@ export const commitTreeAndUpdateRef = async (params: {
   const newCommitSha = String(createCommitJson.sha || "").trim();
   if (!newCommitSha) throw new Error("Commit-Erstellung lieferte keine SHA.");
 
-  await createGitHubJsonRequest({
+  const ref = await createGitHubJsonRequest({
     url: githubApiUrl(`/repos/${params.owner}/${params.repo}/git/refs/heads/${encodeGitHubPath(params.targetBranch)}`),
     method: "PATCH",
     headers: params.headers,
     body: { sha: newCommitSha, force: false },
     errorMessage: (status, message) => message || `Branch-Update fehlgeschlagen (${status})`,
     onStatusError: (status) =>
-      status === 422 ? new Error("Push abgebrochen: Branch wurde parallel geändert. Bitte erneut synchronisieren.") : null,
+      status === 409 || status === 422 ? new Error("Push abgebrochen: Branch wurde parallel geändert oder lehnt das Update ab. Bitte erneut synchronisieren.") : null,
+    assertContext: params.assertContext,
   });
+  if (ref.object?.sha !== newCommitSha) {
+    throw new Error("Branch-Update konnte nicht bestätigt werden. Bitte den Remote-Stand prüfen.");
+  }
+  return { commitSha: newCommitSha };
 };
 
-export const fetchRepoBlobEntries = async (params: {
+function assertTreeEntry(entry: GitHubTreeEntryPayload): asserts entry is Required<GitHubTreeEntryPayload> {
+  if (!entry?.path || !entry.sha || !entry.mode || !entry.type) {
+    throw new Error("GitHub-Dateibaum enthält unvollständige Einträge.");
+  }
+}
+
+export async function fetchRepoTreeEntries(params: {
   owner: string;
   repo: string;
   treeRef: string;
   headers: Record<string, string>;
-}): Promise<RepoBlobEntry[]> => {
-  const tryFetchTree = async (treeShaOrRef: string) => {
-    await githubLimiter.checkLimit();
-    const treeUrl = githubApiUrl(
-      `/repos/${params.owner}/${params.repo}/git/trees/${encodeURIComponent(treeShaOrRef)}?recursive=1`,
-    );
-    const treeRes = await fetchGitHub(treeUrl, { headers: params.headers });
-    if (!treeRes.ok) {
-      let responseText = "";
-      try {
-        responseText = await treeRes.text();
-      } catch {
-        responseText = "[response body unreadable]";
-      }
-      throw new Error(`Tree-Abruf fehlgeschlagen (${treeRes.status}): ${responseText}`);
-    }
-    const treeJson = (await readJsonSafe<GitHubTreePayload>(treeRes)) ?? {};
-    const tree = Array.isArray(treeJson.tree) ? treeJson.tree : [];
-    return tree
-      .filter((e) => e?.type === "blob" && typeof e?.path === "string")
-      .map((e) => ({ path: normalizeRepoPath(String(e.path)), sha: String(e?.sha || "").trim() }))
-      .filter((e: RepoBlobEntry) => !!e.path && !!e.sha);
-  };
-
-  try {
-    return await tryFetchTree(params.treeRef);
-  } catch (error: unknown) {
-    await githubLimiter.checkLimit();
-    const branchUrl = githubApiUrl(`/repos/${params.owner}/${params.repo}/branches/${encodeURIComponent(params.treeRef)}`);
-    const bRes = await fetchGitHub(branchUrl, { headers: params.headers });
-    if (!bRes.ok) throw error;
-    const bJson = (await readJsonSafe<GitHubBranchPayload>(bRes)) ?? {};
-    const commitSha = String(bJson.commit?.sha || "").trim();
-    if (!commitSha) throw error;
-
-    await githubLimiter.checkLimit();
-    const commitUrl = githubApiUrl(`/repos/${params.owner}/${params.repo}/git/commits/${encodeURIComponent(commitSha)}`);
-    const cRes = await fetchGitHub(commitUrl, { headers: params.headers });
-    if (!cRes.ok) throw error;
-    const cJson = (await readJsonSafe<GitHubCommitPayload>(cRes)) ?? {};
-    const treeSha = String(cJson.tree?.sha || "").trim();
-    if (!treeSha) throw error;
-    return await tryFetchTree(treeSha);
+}): Promise<Array<Required<GitHubTreeEntryPayload>>> {
+  const treeJson = await createGitHubJsonRequest({
+    url: githubApiUrl(`/repos/${params.owner}/${params.repo}/git/trees/${encodeURIComponent(params.treeRef)}?recursive=1`),
+    headers: params.headers,
+    errorMessage: (status) => `Tree-Abruf fehlgeschlagen (${status}).`,
+  });
+  if (treeJson.truncated !== false || !Array.isArray(treeJson.tree)) {
+    throw new Error("GitHub-Dateibaum ist unvollständig oder ungültig.");
   }
-};
+
+  const seen = new Set<string>();
+  return treeJson.tree.map((entry) => {
+    assertTreeEntry(entry);
+    if (seen.has(entry.path)) throw new Error("GitHub-Dateibaum enthält doppelte Pfade.");
+    seen.add(entry.path);
+    return entry;
+  });
+}
+
+export async function fetchRepoBlobEntries(params: Parameters<typeof fetchRepoTreeEntries>[0]): Promise<RepoBlobEntry[]> {
+  const tree = await fetchRepoTreeEntries(params);
+  return tree.flatMap((entry) => {
+    if (entry.type !== "blob") return [];
+    const mode = entry.mode;
+    if (mode !== "100644" && mode !== "100755" && mode !== "120000") return [];
+    if (normalizeRepoPath(entry.path) !== entry.path) return [];
+    return [{ path: entry.path, sha: entry.sha, mode }];
+  });
+}

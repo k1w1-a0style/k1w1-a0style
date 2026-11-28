@@ -5,7 +5,7 @@ import { normalizeFilesForRepoPush, normalizePatchDeletes, normalizePatchUpserts
 import { getGitHubToken } from "../tokenStore";
 import { encodeGitBlobContentSha } from "./hash";
 import { getErrorMessage, resolveTargetBranch } from "./shared";
-import { commitTreeAndUpdateRef, createBlobFromProjectContent, fetchRepoBlobEntries, readBaseCommitContext } from "./gitObjectApiHelpers";
+import { commitTreeAndUpdateRef, createBlobFromProjectContent, fetchRepoBlobEntries, fetchRepoTreeEntries, readBaseCommitContext, validateProjectBase64Content } from "./gitObjectApiHelpers";
 import type { RepoBlobEntry } from "./types";
 
 // Architektur-Invariant: Git object flow remains based on /git/trees, /git/commits and /git/refs/heads/.
@@ -19,115 +19,120 @@ const ensureGitTreeEntryLimit = (count: number, context: string) => {
   }
 };
 
-const createRepoApiContext = async (
+type WriteOptions = {
+  branch?: string;
+  message?: string;
+  expectedHeadSha?: string;
+  assertContext?: () => void;
+};
+
+async function writeRepoTreePatch(
   owner: string,
   repo: string,
-  options?: {
-    branch?: string;
-  },
-) => {
+  upserts: ProjectFile[],
+  deletes: string[],
+  options?: WriteOptions,
+) {
+  const targetBranch = options?.branch?.trim();
+  if (!targetBranch) throw new Error("Explicit branch/ref is required.");
+  if (!upserts.length && !deletes.length) return;
+  for (const file of upserts) validateProjectBase64Content(file.content, file.path);
+
+  const upsertPaths = new Set(upserts.map((file) => file.path));
+  const deletePaths = new Set(deletes);
+  if (upsertPaths.size !== upserts.length || deletePaths.size !== deletes.length) {
+    throw new Error("Mehrfachoperationen auf demselben Repo-Pfad.");
+  }
+  for (const path of deletes) {
+    if (upsertPaths.has(path)) throw new Error(`Widersprüchliche Repo-Operationen für ${path}.`);
+  }
+  for (const path of [...upsertPaths, ...deletePaths]) {
+    const segments = path.split("/");
+    for (let depth = 1; depth < segments.length; depth++) {
+      const parent = segments.slice(0, depth).join("/");
+      if (upsertPaths.has(parent) || deletePaths.has(parent)) {
+        throw new Error(`Repo-Operationen kollidieren bei ${parent}.`);
+      }
+    }
+  }
+
+  options?.assertContext?.();
   const token = await getGitHubToken();
   if (!token) throw new Error("GitHub token fehlt.");
-
   const headers = {
     Accept: "application/vnd.github+json",
     Authorization: `Bearer ${token}`,
     "Content-Type": "application/json",
   };
-  const targetBranch = await resolveTargetBranch(owner, repo, options?.branch);
 
-  return { token, headers, targetBranch };
-};
+  const base = await readBaseCommitContext({ owner, repo, targetBranch, token, headers });
+  if (options?.expectedHeadSha && base.baseCommitSha !== options.expectedHeadSha) {
+    throw new Error("Push abgebrochen: Der Remote-Branch hat sich seit der Auswahl geändert.");
+  }
+  const baseEntries = await fetchRepoTreeEntries({ owner, repo, treeRef: base.baseTreeSha, headers });
+  const byPath = new Map(baseEntries.map((entry) => [entry.path, entry]));
+  const modeForPath = (path: string) => {
+    const segments = path.split("/");
+    for (let index = 1; index < segments.length; index += 1) {
+      const ancestor = byPath.get(segments.slice(0, index).join("/"));
+      if (ancestor && ancestor.type !== "tree") throw new Error(`Repo-Pfad kollidiert mit ${ancestor.path}.`);
+    }
+    const current = byPath.get(path);
+    if (!current) return undefined;
+    if (current.type !== "blob" || (current.mode !== "100644" && current.mode !== "100755")) {
+      throw new Error(`Nicht unterstützter Git-Dateityp: ${path}`);
+    }
+    return current.mode;
+  };
+  const upsertModes = upserts.map((file) => modeForPath(file.path) ?? "100644");
+  const treeEntries: Array<Record<string, unknown>> = [];
+  for (const path of deletes) {
+    const mode = modeForPath(path);
+    if (mode) treeEntries.push({ path, mode, type: "blob", sha: null });
+  }
+  for (const [index, file] of upserts.entries()) {
+    options?.assertContext?.();
+    const sha = await createBlobFromProjectContent(owner, repo, file.path, file.content, headers);
+    treeEntries.push({ path: file.path, mode: upsertModes[index], type: "blob", sha });
+  }
+  if (!treeEntries.length) return { commitSha: base.baseCommitSha };
 
-export const pushFilesToRepo = async (
+  options?.assertContext?.();
+  return commitTreeAndUpdateRef({
+    owner, repo, targetBranch, headers, ...base, treeEntries,
+    message: options?.message?.trim() || "chore: sync",
+    assertContext: options?.assertContext,
+  });
+}
+
+export const pushFilesToRepo = (
   owner: string,
   repo: string,
   files: ProjectFile[],
   branch?: string,
-) => {
-  await pushFilesToRepoAdvanced(owner, repo, files, {
-    branch,
-    message: "chore: sync",
-  });
-};
+) => pushFilesToRepoAdvanced(owner, repo, files, { branch });
 
 export const pushFilesToRepoAdvanced = async (
   owner: string,
   repo: string,
   files: ProjectFile[],
-  options?: {
-    branch?: string;
-    message?: string;
-  },
+  options?: WriteOptions,
 ) => {
   const normalizedFiles = normalizeFilesForRepoPush(files);
-
   ensureGitTreeEntryLimit(normalizedFiles.length, "pushFilesToRepoAdvanced");
-
-  if (!normalizedFiles.length) return;
-
-  const { token, headers, targetBranch } = await createRepoApiContext(owner, repo, { branch: options?.branch });
-  const message = (options?.message || "").trim() || "chore: sync";
-
-  const { baseCommitSha, baseTreeSha } = await readBaseCommitContext({ owner, repo, targetBranch, token, headers });
-
-  const treeEntries: Array<Record<string, string>> = [];
-  for (const file of normalizedFiles) {
-    const blobSha = await createBlobFromProjectContent(owner, repo, file.path, file.content, headers);
-    treeEntries.push({
-      path: file.path,
-      mode: "100644",
-      type: "blob",
-      sha: blobSha,
-    });
-  }
-
-  await commitTreeAndUpdateRef({ owner, repo, targetBranch, headers, baseCommitSha, baseTreeSha, message, treeEntries });
+  return writeRepoTreePatch(owner, repo, normalizedFiles, [], options);
 };
 
 export const applyRepoFilePatchAtomic = async (
   owner: string,
   repo: string,
-  patch: {
-    upsert?: ProjectFile[];
-    delete?: string[];
-  },
-  options?: {
-    branch?: string;
-    message?: string;
-  },
+  patch: { upsert?: ProjectFile[]; delete?: string[] },
+  options?: WriteOptions,
 ) => {
   const upserts = normalizePatchUpserts(patch.upsert ?? []);
   const deletes = normalizePatchDeletes(patch.delete ?? []);
-
   ensureGitTreeEntryLimit(upserts.length + deletes.length, "applyRepoFilePatchAtomic");
-
-  const { token, headers, targetBranch } = await createRepoApiContext(owner, repo, { branch: options?.branch });
-  const message = (options?.message || "").trim() || "chore: sync patch";
-
-  const seen = new Set<string>();
-  const treeEntries: Array<Record<string, unknown>> = [];
-  for (const file of upserts) {
-    if (seen.has(file.path)) continue;
-    seen.add(file.path);
-    const blobSha = await createBlobFromProjectContent(owner, repo, file.path, file.content, headers);
-    treeEntries.push({
-      path: file.path,
-      mode: "100644",
-      type: "blob",
-      sha: blobSha,
-    });
-  }
-  for (const path of deletes) {
-    if (seen.has(path)) continue;
-    seen.add(path);
-    treeEntries.push({ path, sha: null });
-  }
-
-  if (!treeEntries.length) return;
-
-  const { baseCommitSha, baseTreeSha } = await readBaseCommitContext({ owner, repo, targetBranch, token, headers });
-  await commitTreeAndUpdateRef({ owner, repo, targetBranch, headers, baseCommitSha, baseTreeSha, message, treeEntries });
+  return writeRepoTreePatch(owner, repo, upserts, deletes, options);
 };
 
 export const listRepoBlobEntries = async (params: {
@@ -178,6 +183,7 @@ export const compareLocalFilesWithRepo = async (params: {
   totalLocalFiles: number;
   isPartial: boolean;
   countsAreLowerBounds: boolean;
+  remoteSha: string;
 }> => {
   const token = await getGitHubToken();
   if (!token) throw new Error("GitHub token fehlt.");
@@ -185,17 +191,20 @@ export const compareLocalFilesWithRepo = async (params: {
   const branch = await resolveTargetBranch(params.owner, params.repo, params.branch);
   const localLimit = Math.max(1, Math.min(200, Number(params.maxLocalFiles ?? 40)));
 
-  const allRemoteEntries = await listRepoBlobEntries({
-    owner: params.owner,
-    repo: params.repo,
-    ref: branch,
-  });
+  const headers = { Accept: "application/vnd.github+json", Authorization: `Bearer ${token}` };
+  const base = await readBaseCommitContext({ ...params, targetBranch: branch, token, headers });
+  const tree = await fetchRepoTreeEntries({ ...params, treeRef: base.baseTreeSha, headers });
+  const allRemoteEntries = tree.filter((entry) => entry.type !== "tree");
+  let hasExcludedEntries = false;
 
   const remoteShaByPath = new Map<string, string>();
   for (const entry of allRemoteEntries) {
     const p = normalizeRepoPath(entry.path);
-    if (!p) continue;
     if (p.startsWith(".github/workflows/") && !MANAGED_WORKFLOWS.has(p)) continue;
+    if (p !== entry.path || entry.type !== "blob" || (entry.mode !== "100644" && entry.mode !== "100755")) {
+      hasExcludedEntries = true;
+      continue;
+    }
     remoteShaByPath.set(p, entry.sha);
   }
 
@@ -205,6 +214,8 @@ export const compareLocalFilesWithRepo = async (params: {
       content: String(f.content ?? ""),
     }))
     .filter((f) => !!f.path);
+  if (new Set(normalizedLocalFiles.map((file) => file.path)).size !== normalizedLocalFiles.length ||
+      normalizedLocalFiles.length !== params.localFiles.length) hasExcludedEntries = true;
 
   const totalLocalFiles = normalizedLocalFiles.length;
   const localFiles = normalizedLocalFiles.slice(0, localLimit);
@@ -229,6 +240,7 @@ export const compareLocalFilesWithRepo = async (params: {
     }
 
     try {
+      validateProjectBase64Content(lf.content, lf.path);
       const localSha = encodeGitBlobContentSha(lf.content);
       if (localSha !== remoteSha) modified++;
     } catch (error: unknown) {
@@ -247,7 +259,7 @@ export const compareLocalFilesWithRepo = async (params: {
     if (!allLocalPaths.has(remotePath)) remoteOnly++;
   }
 
-  const hasCountUncertainty = errorCount > 0;
+  const hasCountUncertainty = errorCount > 0 || hasExcludedEntries;
   const isPartial = localScanTruncated || hasCountUncertainty;
   const countsAreLowerBounds = localScanTruncated || hasCountUncertainty;
 
@@ -261,5 +273,6 @@ export const compareLocalFilesWithRepo = async (params: {
     totalLocalFiles,
     isPartial,
     countsAreLowerBounds,
+    remoteSha: base.baseCommitSha,
   };
 };

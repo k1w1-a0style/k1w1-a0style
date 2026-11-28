@@ -5,7 +5,7 @@ import { githubLimiter } from "./rateLimit";
 import { githubApiUrl } from "../../shared/constants/github";
 import { getGitHubToken } from "./tokenStore";
 import { fetchGitHub } from "./utils";
-import { readBooleanField, readGitHubMessage, readJsonArraySafe, readJsonRecordSafe, readNestedSha, readStringField } from "./githubResponseHelpers";
+import { isJsonRecord, readBooleanField, readGitHubMessage, readJsonRecordSafe, readNestedSha, readStringField } from "./githubResponseHelpers";
 
 export interface GitHubBranch {
   name: string;
@@ -166,38 +166,38 @@ export const getBranches = async (
   const token = explicitToken?.trim() || await getGitHubToken();
   if (!token) throw new Error("GitHub token fehlt.");
 
-  await githubLimiter.checkLimit();
+  const result = new Map<string, GitHubBranch>();
+  const pageSize = 100;
+  for (let page = 1; page <= 20; page += 1) {
+    await githubLimiter.checkLimit();
+    const url = githubApiUrl(`/repos/${owner}/${repo}/branches?per_page=${pageSize}&page=${page}`);
+    const resp = await fetchGitHub(url, {
+      headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${token}` },
+    });
 
-  const url = githubApiUrl(`/repos/${owner}/${repo}/branches?per_page=100`);
-  const resp = await fetchGitHub(url, {
-    headers: {
-      Accept: "application/vnd.github+json",
-      Authorization: `Bearer ${token}`,
-    },
-  });
+    if (!resp.ok) {
+      if (resp.status === 401) throw new Error("GitHub Token ungültig.");
+      if (resp.status === 403) throw new Error("Keine Berechtigung.");
+      if (resp.status === 404) throw new Error("Repository nicht gefunden.");
+      throw new Error(`Branches Fehler (${resp.status}).`);
+    }
 
-  if (!resp.ok) {
-    const status = resp.status;
-    if (status === 401) throw new Error("GitHub Token ungültig.");
-    if (status === 403) throw new Error("Keine Berechtigung.");
-    if (status === 404) throw new Error("Repository nicht gefunden.");
-    const text = await resp.text();
-    throw new Error(`Branches Fehler (${status}): ${text}`);
-  }
-
-  const branchRecords = await readJsonArraySafe(resp);
-  return branchRecords
-    .map((record): GitHubBranch | null => {
+    const records: unknown = await resp.json();
+    if (!Array.isArray(records)) throw new Error("Ungültige Branch-Liste.");
+    for (const record of records) {
+      if (!isJsonRecord(record)) throw new Error("Ungültiger Branch-Eintrag.");
       const name = readStringField(record, "name");
       const sha = readNestedSha(record, "commit");
-      if (!name || !sha) return null;
-      return {
-        name,
-        commit: { sha },
-        protected: readBooleanField(record, "protected"),
-      };
-    })
-    .filter((branch): branch is GitHubBranch => branch !== null);
+      if (!name || !sha) throw new Error("Ungültiger Branch-Eintrag.");
+      result.set(name, { name, commit: { sha }, protected: readBooleanField(record, "protected") });
+    }
+
+    const link = resp.headers?.get("link");
+    const hasNextPage = link ? /rel="next"/.test(link) : records.length === pageSize;
+    if (!hasNextPage) return [...result.values()];
+  }
+  throw new Error("Branch-Liste überschreitet das Abruflimit.");
+
 };
 
 export const getDefaultBranch = async (

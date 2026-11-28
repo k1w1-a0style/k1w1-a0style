@@ -1,9 +1,21 @@
+import { Buffer } from "buffer";
+import { sha256 } from "@noble/hashes/sha2";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { normalizePath } from "./validators";
 
 import type { ProjectFile } from "../shared/types/project";
 
-export type RepoSyncState = "in_sync" | "out_of_sync" | "unknown";
+export type RepoSyncState =
+  | "in_sync"
+  | "out_of_sync"
+  | "remote_changed"
+  | "both_changed"
+  | "conflict"
+  | "partial"
+  | "unknown";
+
+type SyncRecord = { signature: string; remoteSha: string; partial: boolean };
+const COMMIT_SHA = /^[a-f0-9]{40}$/i;
 
 type AsyncStorageLike = {
   getItem?: ((key: string) => Promise<string | null>) | undefined;
@@ -21,8 +33,8 @@ function resolveAsyncStorageSetItem(): ((key: string, value: string) => Promise<
   return storage.setItem ?? storage.default?.setItem ?? storage.default?.default?.setItem ?? null;
 }
 
-function scopeKey(repo: string, branch: string): string {
-  return `repo_sync_signature::${encodeURIComponent(repo.trim().toLowerCase())}::${encodeURIComponent(branch.trim())}`;
+function scopeKey(projectId: string, repo: string, branch: string): string {
+  return `repo_sync_v2::${encodeURIComponent(projectId)}::${encodeURIComponent(repo.toLowerCase())}::${encodeURIComponent(branch)}`;
 }
 
 function canonicalizeFilesForSignature(files: ProjectFile[]): {
@@ -44,11 +56,11 @@ function canonicalizeFilesForSignature(files: ProjectFile[]): {
   let hasConflicts = false;
   const normalized = Array.from(byPathContents.entries())
     .map(([path, contentSet]) => {
-      const contents = Array.from(contentSet).sort((a, b) => a.localeCompare(b));
+      const contents = Array.from(contentSet).sort();
       if (contents.length > 1) hasConflicts = true;
       return { path, contents };
     })
-    .sort((a, b) => a.path.localeCompare(b.path));
+    .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 
   return {
     normalized,
@@ -63,59 +75,64 @@ export function hasConflictingCanonicalFileVariants(files: ProjectFile[]): boole
 export function computeProjectFilesSignature(files: ProjectFile[]): string {
   const { normalized } = canonicalizeFilesForSignature(files);
 
-  let hash = 2166136261;
-  for (const file of normalized) {
-    const line = `${file.path}\n${file.contents.length}\n${file.contents.join("\n<<content>>\n")}\n`;
-    for (let i = 0; i < line.length; i++) {
-      hash ^= line.charCodeAt(i);
-      hash = Math.imul(hash, 16777619);
-    }
-  }
-  return `${normalized.length}:${(hash >>> 0).toString(16).padStart(8, "0")}`;
+  const encoded = Buffer.from(JSON.stringify(normalized), "utf8");
+  return `sha256:${Buffer.from(sha256(encoded)).toString("hex")}`;
 }
 
 export async function markRepoSyncSignature(params: {
+  projectId?: string | null;
   linkedRepo?: string | null;
   linkedBranch?: string | null;
+  remoteSha?: string | null;
+  partial?: boolean;
   files: ProjectFile[];
   storageSetItem?: (key: string, value: string) => Promise<void>;
 }): Promise<void> {
-  const repo = String(params.linkedRepo ?? "").trim();
-  const branch = String(params.linkedBranch ?? "").trim();
-  if (!repo || !branch) return;
-  const asyncStorageSetItem = resolveAsyncStorageSetItem();
-  const setItem =
-    params.storageSetItem ??
-    (asyncStorageSetItem
-      ? ((key: string, value: string) => asyncStorageSetItem(key, value))
-      : null);
-  if (!setItem) return;
-  const hasConflicts = hasConflictingCanonicalFileVariants(params.files);
-  if (hasConflicts) return;
-  const sig = computeProjectFilesSignature(params.files);
-  await setItem(scopeKey(repo, branch), sig);
+  const repo = params.linkedRepo?.trim();
+  const branch = params.linkedBranch?.trim();
+  const projectId = params.projectId?.trim();
+  const remoteSha = params.remoteSha?.trim().toLowerCase();
+  if (!repo || !branch || !projectId || !remoteSha || !COMMIT_SHA.test(remoteSha)) return;
+  const setItem = params.storageSetItem ?? resolveAsyncStorageSetItem();
+  if (!setItem || hasConflictingCanonicalFileVariants(params.files)) return;
+  const record: SyncRecord = {
+    signature: computeProjectFilesSignature(params.files),
+    remoteSha,
+    partial: params.partial ?? false,
+  };
+  await setItem(scopeKey(projectId, repo, branch), JSON.stringify(record));
 }
 
 export async function getRepoSyncState(params: {
+  projectId?: string | null;
   linkedRepo?: string | null;
   linkedBranch?: string | null;
+  remoteHeadSha?: string | null;
   files: ProjectFile[];
   storageGetItem?: (key: string) => Promise<string | null>;
 }): Promise<RepoSyncState> {
-  const repo = String(params.linkedRepo ?? "").trim();
-  const branch = String(params.linkedBranch ?? "").trim();
-  if (!repo || !branch) return "unknown";
-
-  const asyncStorageGetItem = resolveAsyncStorageGetItem();
-  const getItem =
-    params.storageGetItem ??
-    (asyncStorageGetItem ? ((key: string) => asyncStorageGetItem(key)) : null);
+  const repo = params.linkedRepo?.trim();
+  const branch = params.linkedBranch?.trim();
+  const projectId = params.projectId?.trim();
+  const remoteHeadSha = params.remoteHeadSha?.trim().toLowerCase();
+  if (!repo || !branch || !projectId || !remoteHeadSha || !COMMIT_SHA.test(remoteHeadSha)) return "unknown";
+  const getItem = params.storageGetItem ?? resolveAsyncStorageGetItem();
   if (!getItem) return "unknown";
-  const hasConflicts = hasConflictingCanonicalFileVariants(params.files);
-  if (hasConflicts) return "unknown";
-  const stored = (await getItem(scopeKey(repo, branch)).catch(() => null)) ?? "";
-  if (!stored.trim()) return "unknown";
+  if (hasConflictingCanonicalFileVariants(params.files)) return "conflict";
+  const stored = await getItem(scopeKey(projectId, repo, branch)).catch(() => null);
+  if (!stored) return "unknown";
+  let record: Partial<SyncRecord> | null;
+  try {
+    record = JSON.parse(stored);
+  } catch {
+    return "unknown";
+  }
+  if (typeof record?.signature !== "string" || typeof record.remoteSha !== "string" ||
+      !COMMIT_SHA.test(record.remoteSha) || typeof record.partial !== "boolean") return "unknown";
 
-  const current = computeProjectFilesSignature(params.files);
-  return stored === current ? "in_sync" : "out_of_sync";
+  const localChanged = record.signature !== computeProjectFilesSignature(params.files);
+  const remoteChanged = record.remoteSha !== remoteHeadSha;
+  if (remoteChanged) return localChanged ? "both_changed" : "remote_changed";
+  if (record.partial) return "partial";
+  return localChanged ? "out_of_sync" : "in_sync";
 }

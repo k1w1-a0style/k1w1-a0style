@@ -39,21 +39,22 @@ describe("gitDataApi binary sync payload", () => {
     (global.fetch as jest.MockedFunction<typeof fetch>)
       .mockResolvedValueOnce(createResponse({ ok: true, json: { commit: { sha: "base-commit" } } }))
       .mockResolvedValueOnce(createResponse({ ok: true, json: { tree: { sha: "base-tree" } } }))
+      .mockResolvedValueOnce(createResponse({ ok: true, json: { tree: [], truncated: false } }))
       .mockResolvedValueOnce(createResponse({ ok: true, json: { sha: "blob-sha-icon" } }))
       .mockResolvedValueOnce(createResponse({ ok: true, json: { sha: "new-tree" } }))
       .mockResolvedValueOnce(createResponse({ ok: true, json: { sha: "new-commit" } }))
-      .mockResolvedValueOnce(createResponse({ ok: true, json: {} }));
+      .mockResolvedValueOnce(createResponse({ ok: true, json: { object: { sha: "new-commit" } } }));
 
-    await pushFilesToRepoAdvanced("owner", "repo", [{ path: "assets/icon.png", content: "base64:QUJD" }]);
+    await pushFilesToRepoAdvanced("owner", "repo", [{ path: "assets/icon.png", content: "base64:QUJD" }], { branch: "main" });
 
-    const blobCall = (global.fetch as jest.Mock).mock.calls[2];
+    const blobCall = (global.fetch as jest.Mock).mock.calls[3];
     expect(blobCall?.[0]).toContain("/repos/owner/repo/git/blobs");
     expect(JSON.parse(String((blobCall?.[1] as RequestInit | undefined)?.body ?? "{}"))).toEqual({
       content: "QUJD",
       encoding: "base64",
     });
 
-    const treeCall = (global.fetch as jest.Mock).mock.calls[3];
+    const treeCall = (global.fetch as jest.Mock).mock.calls[4];
     expect(JSON.parse(String((treeCall?.[1] as RequestInit | undefined)?.body ?? "{}"))).toMatchObject({
       tree: [
         {

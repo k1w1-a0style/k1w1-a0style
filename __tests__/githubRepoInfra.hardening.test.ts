@@ -44,6 +44,16 @@ const createResponse = ({ ok, status = 200, json, text = "" }: MockResponseInit)
     text: async () => text,
   }) as Response;
 
+const commitSha = "a".repeat(40);
+const treeSha = "b".repeat(40);
+const blobSha = "c".repeat(40);
+const branchResponse = createResponse({
+  ok: true,
+  json: { commit: { sha: commitSha, commit: { tree: { sha: treeSha } } } },
+});
+const treeResponse = (tree: object[], truncated = false) =>
+  createResponse({ ok: true, json: { sha: treeSha, tree, truncated } });
+
 describe("GitHub repo infra hardening", () => {
   const fetchWithBackoffMock = fetchWithBackoff as jest.MockedFunction<typeof fetchWithBackoff>;
 
@@ -71,36 +81,67 @@ describe("GitHub repo infra hardening", () => {
     (global.fetch as jest.MockedFunction<typeof fetch>)
       .mockResolvedValueOnce(createResponse({ ok: true, json: { commit: { sha: "base-commit" } } }))
       .mockResolvedValueOnce(createResponse({ ok: true, json: { tree: { sha: "base-tree" } } }))
+      .mockResolvedValueOnce(createResponse({ ok: true, json: {
+        truncated: false,
+        tree: [{ path: "src/App.tsx", mode: "100755", type: "blob", sha: "old-blob" }],
+      } }))
       .mockResolvedValueOnce(createResponse({ ok: true, json: { sha: "blob-sha-app" } }))
       .mockResolvedValueOnce(createResponse({ ok: true, json: { sha: "new-tree" } }))
       .mockResolvedValueOnce(createResponse({ ok: true, json: { sha: "new-commit" } }))
-      .mockResolvedValueOnce(createResponse({ ok: true, json: {} }));
+      .mockResolvedValueOnce(createResponse({ ok: true, json: { object: { sha: "new-commit" } } }));
 
     await pushFilesToRepoAdvanced("owner", "repo", [
       { path: "./src\\App.tsx", content: "export default 1;" },
       { path: ".github/workflows/custom.yml", content: "name: custom" },
-    ]);
+    ], { branch: "main" });
 
-    expect(global.fetch).toHaveBeenCalledTimes(6);
+    expect(global.fetch).toHaveBeenCalledTimes(7);
 
-    const blobCall = (global.fetch as jest.Mock).mock.calls[2];
+    const blobCall = (global.fetch as jest.Mock).mock.calls[3];
     const blobBody = JSON.parse(String((blobCall?.[1] as RequestInit | undefined)?.body ?? "{}"));
     expect(blobBody).toEqual({
       content: "ZXhwb3J0IGRlZmF1bHQgMTs=",
       encoding: "base64",
     });
 
-    const treeCall = (global.fetch as jest.Mock).mock.calls[3];
+    const treeCall = (global.fetch as jest.Mock).mock.calls[4];
     const treeBody = JSON.parse(String((treeCall?.[1] as RequestInit | undefined)?.body ?? "{}"));
 
     expect(treeBody.tree).toEqual([
       {
         path: "src/App.tsx",
-        mode: "100644",
+        mode: "100755",
         type: "blob",
         sha: "blob-sha-app",
       },
     ]);
+  });
+
+  it("requires an explicit branch before making a push request", async () => {
+    await expect(pushFilesToRepoAdvanced("owner", "repo", [{ path: "App.tsx", content: "x" }]))
+      .rejects.toThrow(/Explicit branch/);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects a changed remote base before creating any Git objects", async () => {
+    (global.fetch as jest.Mock)
+      .mockResolvedValueOnce(createResponse({ ok: true, json: { commit: { sha: commitSha } } }))
+      .mockResolvedValueOnce(createResponse({ ok: true, json: { tree: { sha: treeSha } } }));
+    await expect(pushFilesToRepoAdvanced("owner", "repo", [{ path: "App.tsx", content: "x" }], {
+      branch: "main", expectedHeadSha: "f".repeat(40),
+    })).rejects.toThrow(/seit der Auswahl geändert/);
+    expect((global.fetch as jest.Mock).mock.calls.every(([, init]) => !init.method)).toBe(true);
+  });
+
+  it("rejects a truncated base tree before updating any Git objects", async () => {
+    (global.fetch as jest.Mock)
+      .mockResolvedValueOnce(createResponse({ ok: true, json: { commit: { sha: commitSha } } }))
+      .mockResolvedValueOnce(createResponse({ ok: true, json: { tree: { sha: treeSha } } }))
+      .mockResolvedValueOnce(treeResponse([], true));
+    await expect(pushFilesToRepoAdvanced("owner", "repo", [{ path: "App.tsx", content: "x" }], {
+      branch: "main",
+    })).rejects.toThrow(/unvollständig/);
+    expect((global.fetch as jest.Mock).mock.calls.every(([, init]) => !init.method)).toBe(true);
   });
 
   it("fails closed when the repo payload has no usable default branch", async () => {
@@ -139,18 +180,12 @@ describe("GitHub repo infra hardening", () => {
 
     fetchWithBackoffMock
       .mockResolvedValueOnce(createResponse({ ok: true, json: { default_branch: "main" } }))
-      .mockResolvedValueOnce(
-        createResponse({
-          ok: true,
-          json: {
-            tree: Array.from({ length: MAX_PULL_TEXT_FILES + 1 }, (_, index) => ({
-              type: "blob",
-              path: `src/file-${index}.ts`,
-              sha: `sha-${index}`,
-            })),
-          },
-        }),
-      );
+      .mockResolvedValueOnce(branchResponse)
+      .mockResolvedValueOnce(treeResponse(
+        Array.from({ length: MAX_PULL_TEXT_FILES + 1 }, (_, index) => ({
+          type: "blob", mode: "100644", path: `src/file-${index}.ts`, sha: blobSha, size: 1,
+        })),
+      ));
 
     const { result } = renderHook(() => useGitHubRepos("ghp_test_token", callbacks));
     const progress = jest.fn();
@@ -164,59 +199,55 @@ describe("GitHub repo infra hardening", () => {
     expect(callbacks.onPullError).toHaveBeenCalledWith(
       expect.stringContaining(`Limit ist ${MAX_PULL_TEXT_FILES}`),
     );
-    expect(fetchWithBackoffMock).toHaveBeenCalledTimes(2);
+    expect(fetchWithBackoffMock).toHaveBeenCalledTimes(3);
     expect(fetchWithBackoffMock).not.toHaveBeenCalledWith(
       expect.stringContaining("/graphql"),
       expect.anything(),
     );
   });
 
-  it("keeps normal pull semantics for small repos", async () => {
+  it("binds files to the branch commit and marks unsupported content as partial", async () => {
+    const text = "export default function App() { return null; }";
     fetchWithBackoffMock
       .mockResolvedValueOnce(createResponse({ ok: true, json: { default_branch: "main" } }))
-      .mockResolvedValueOnce(
-        createResponse({
-          ok: true,
-          json: {
-            tree: [
-              { type: "blob", path: "src/App.tsx", sha: "sha-app" },
-              { type: "blob", path: "assets/logo.png", sha: "sha-logo" },
-            ],
-          },
-        }),
-      )
-      .mockResolvedValueOnce(
-        createResponse({
-          ok: true,
-          json: {
-            data: {
-              repository: {
-                f0: {
-                  isBinary: false,
-                  text: "export default function App() { return null; }",
-                },
-              },
-            },
-          },
-        }),
-      );
+      .mockResolvedValueOnce(branchResponse)
+      .mockResolvedValueOnce(treeResponse([
+        { type: "blob", mode: "100644", path: "src/App.tsx", sha: blobSha, size: text.length },
+        { type: "blob", mode: "100644", path: "assets/logo.png", sha: blobSha, size: 1 },
+      ]))
+      .mockResolvedValueOnce(createResponse({
+        ok: true,
+        json: { data: { repository: { f0: { oid: blobSha, isBinary: false, text } } } },
+      }));
 
-    const callbacks = {
-      onPullError: jest.fn(),
-      onPullNoFiles: jest.fn(),
-    };
-
+    const callbacks = { onPullError: jest.fn(), onPullNoFiles: jest.fn() };
     const { result } = renderHook(() => useGitHubRepos("ghp_test_token", callbacks));
+    const pulled = await result.current.pullFromRepo("owner", "repo");
 
-    let pulled: Awaited<ReturnType<typeof result.current.pullFromRepo>> = null;
-    await act(async () => {
-      pulled = await result.current.pullFromRepo("owner", "repo");
+    expect(pulled).toEqual({
+      repo: "owner/repo", branch: "main", commitSha, status: "partial",
+      files: [{ path: "src/App.tsx", content: text }],
+      issues: [{ path: "assets/logo.png", reason: "unsupported" }],
     });
-
-    expect(pulled).toEqual([
-      { path: "src/App.tsx", content: "export default function App() { return null; }" },
-    ]);
+    expect(fetchWithBackoffMock.mock.calls[3]?.[1].body).toEqual(expect.stringContaining(commitSha));
     expect(callbacks.onPullError).not.toHaveBeenCalled();
     expect(callbacks.onPullNoFiles).not.toHaveBeenCalled();
+  });
+
+  it("reports tree truncation and failed downloads as partial, never a complete empty snapshot", async () => {
+    fetchWithBackoffMock
+      .mockResolvedValueOnce(branchResponse)
+      .mockResolvedValueOnce(treeResponse([
+        { type: "blob", mode: "100644", path: "src/App.tsx", sha: blobSha, size: 1 },
+      ], true))
+      .mockResolvedValueOnce(createResponse({ ok: true, json: { data: { repository: {} } } }))
+      .mockResolvedValueOnce(createResponse({ ok: false, status: 403 }));
+    const { result } = renderHook(() => useGitHubRepos("ghp_test_token"));
+    await expect(result.current.pullFromRepo("owner", "repo", undefined, "main")).resolves.toMatchObject({
+      status: "partial", files: [], issues: [
+        { reason: "tree_truncated" },
+        { path: "src/App.tsx", reason: "blob_unavailable" },
+      ],
+    });
   });
 });

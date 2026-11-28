@@ -3,7 +3,7 @@ import type { MutableRefObject } from "react";
 import type { ProjectData } from "../../../shared/types/project";
 import type { PreflightPatch } from "../../../lib/diagnostics/preflightTypes";
 import { markRepoSyncSignature } from "../../../lib/repoSyncOrchestration";
-import { applyRepoFilePatchAtomic, triggerWorkflow } from "../../../infra/github/githubService";
+import { applyRepoFilePatchAtomic, compareLocalFilesWithRepo, getBranchHeadSha, triggerWorkflow } from "../../../infra/github/githubService";
 import { parseOwnerRepo } from "../../../lib/diagnostics/ciAutoFix";
 import { getErrorMessage } from "./fixRunnerResultHelpers";
 import { collectDeletedPatchPaths, collectPatchTouchedPaths, sameProjectFiles } from "./useDiagnosticFixRunnerHelpers";
@@ -27,7 +27,18 @@ export async function syncPatchToGitHub(params: {
   const touched = collectPatchTouchedPaths(params.patch);
   const deletedSet = new Set(collectDeletedPatchPaths(params.patch));
 
-  const filesNow = getCanonicalProjectFilesForOps(params.projectRef.current);
+  const project = params.projectRef.current;
+  if (!project) throw new Error("Kein Projekt für Diagnose-Sync verfügbar.");
+  const filesNow = getCanonicalProjectFilesForOps(project);
+  const assertContext = () => {
+    const current = params.projectRef.current;
+    if (!current || current.id !== project.id || current.linkedRepo !== params.linkedRepo ||
+        current.linkedBranch !== branch || !sameProjectFiles(filesNow, getCanonicalProjectFilesForOps(current))) {
+      throw new Error("Projektstand oder GitHub-Auswahl hat sich seit der Diagnose geändert.");
+    }
+  };
+  assertContext();
+  const expectedHeadSha = await getBranchHeadSha(parsed.owner, parsed.repo, branch);
   const nowMap = new Map(filesNow.map((f) => [f.path, f.content] as const));
   const upserts: Array<{ path: string; content: string }> = [];
 
@@ -38,21 +49,25 @@ export async function syncPatchToGitHub(params: {
     upserts.push({ path: p, content });
   }
 
-  await applyRepoFilePatchAtomic(
+  const result = await applyRepoFilePatchAtomic(
     parsed.owner,
     parsed.repo,
     { upsert: upserts, delete: Array.from(deletedSet) },
-    { branch, message: `Diagnostics: ${params.label}` },
+    { branch, message: `Diagnostics: ${params.label}`, expectedHeadSha, assertContext },
   );
 
-  const filesAfter = getCanonicalProjectFilesForOps(params.projectRef.current);
-  if (!sameProjectFiles(filesNow, filesAfter)) {
-    throw new Error(
-      "Lokaler Projektstand hat sich während GitHub-Sync geändert. Snapshot wurde gepusht, lokaler Stand ist inzwischen abgewichen.",
-    );
-  }
-
+  assertContext();
+  if (!result) return;
+  const comparison = await compareLocalFilesWithRepo({
+    ...parsed, branch, localFiles: filesNow, maxLocalFiles: 200,
+  }).catch(() => null);
+  assertContext();
+  const provenSync = comparison?.remoteSha === result.commitSha && !comparison.isPartial &&
+    comparison.modified === 0 && comparison.localOnly === 0 && comparison.remoteOnly === 0;
   await markRepoSyncSignature({
+    projectId: project.id,
+    remoteSha: result.commitSha,
+    partial: !provenSync,
     linkedRepo: params.linkedRepo,
     linkedBranch: branch,
     files: filesNow,

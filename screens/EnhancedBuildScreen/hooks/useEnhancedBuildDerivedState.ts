@@ -1,3 +1,4 @@
+import type { RepoSyncState } from "../../../lib/repoSyncOrchestration";
 import { useMemo } from "react";
 
 import type { BuildStatus } from "../../../shared/types/build";
@@ -48,7 +49,7 @@ export const useEnhancedBuildDerivedState = (params: {
   hasCiLiteOk: boolean;
   diagnosticReason: string | null;
   ciLiteReason: string | null;
-  repoSyncState: "unknown" | "in_sync" | "out_of_sync";
+  repoSyncState: RepoSyncState;
   repoSyncReason: string | null;
   hasProjectFiles: boolean;
   projectFilesReason: string | null;
@@ -69,7 +70,7 @@ export const useEnhancedBuildDerivedState = (params: {
     if (!params.hasCiLiteOk) {
       return params.ciLiteReason || "CI Lite nicht gruen oder nicht passend zu Repo/Branch – im Header ausfuehren";
     }
-    if (params.repoSyncState === "unknown") {
+    if (params.repoSyncState !== "in_sync" && params.repoSyncState !== "out_of_sync") {
       return params.repoSyncReason || "Repo-Sync-Status unklar – bitte Repo-Änderungen explizit pushen und danach erneut prüfen";
     }
     if (!params.hasSigningKey) return params.signingKeyReason || "Signing Key fehlt – im Wizard generieren";
