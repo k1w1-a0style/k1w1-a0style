@@ -64,13 +64,27 @@ export async function readSupabaseAnonKeyDetailed(): Promise<SupabaseAnonKeyRead
   return { value: normalizedLegacy, unreadable: false };
 }
 
-export async function getSupabaseAnonKey(): Promise<string | null> {
+export async function getSupabaseAnonKey(strict = false): Promise<string | null> {
+  if (strict) {
+    const current = await SecureStore.getItemAsync(SUPABASE_ANON_SECURE_KEY);
+    const legacy = await AsyncStorage.getItem(STORAGE_KEYS.SUPABASE_KEY);
+    return current?.trim() || legacy?.trim() || null;
+  }
   const detailed = await readSupabaseAnonKeyDetailed();
   return detailed.value;
 }
 
-export async function saveSupabaseAnonKey(value: string): Promise<void> {
+export async function saveSupabaseAnonKey(value: string, strict = false): Promise<void> {
   const normalized = String(value ?? "").trim();
+  if (strict) {
+    if (normalized) {
+      await SecureStore.setItemAsync(SUPABASE_ANON_SECURE_KEY, normalized);
+    } else {
+      await SecureStore.deleteItemAsync(SUPABASE_ANON_SECURE_KEY);
+    }
+    await AsyncStorage.removeItem(STORAGE_KEYS.SUPABASE_KEY);
+    return;
+  }
   if (!normalized) {
     await deleteSupabaseAnonKey();
     return;

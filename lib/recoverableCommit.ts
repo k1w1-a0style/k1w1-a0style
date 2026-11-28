@@ -7,13 +7,7 @@ type RecoverableJournalEnvelope<TSnapshot> = {
   createdAt: string;
   stage: "applying" | "rollback_failed";
   snapshot: TSnapshot;
-  errorMessage?: string;
 };
-
-function getErrorMessage(error: unknown): string {
-  if (error instanceof Error && error.message.trim()) return error.message;
-  return String(error);
-}
 
 async function writeJournal<TSnapshot>(journalKey: string, payload: RecoverableJournalEnvelope<TSnapshot>): Promise<void> {
   await AsyncStorage.setItem(journalKey, JSON.stringify(payload));
@@ -57,18 +51,20 @@ export async function recoverFromPendingJournal<TSnapshot>(params: {
   journalKey: string;
   flow: string;
   restoreSnapshot: (snapshot: TSnapshot) => Promise<void>;
-}): Promise<void> {
+}): Promise<boolean> {
   const raw = await AsyncStorage.getItem(params.journalKey);
-  if (!raw) return;
+  if (raw === null) return false;
 
   try {
     const parsed = JSON.parse(raw) as RecoverableJournalEnvelope<TSnapshot>;
-    if (parsed?.version !== 1 || parsed.flow !== params.flow) {
-      await clearJournal(params.journalKey);
-      return;
+    if (parsed?.version !== 1 || parsed.flow !== params.flow ||
+        (parsed.stage !== "applying" && parsed.stage !== "rollback_failed") ||
+        parsed.snapshot === undefined || parsed.snapshot === null) {
+      throw new Error("Das Wiederherstellungsjournal ist beschädigt oder wird nicht unterstützt.");
     }
     await params.restoreSnapshot(parsed.snapshot);
     await clearJournal(params.journalKey);
+    return true;
   } catch (error) {
     logger.error("[recoverable-commit] Journal-Recovery fehlgeschlagen", {
       flow: params.flow,
@@ -105,14 +101,14 @@ export async function runRecoverableCommit<TSnapshot, TJournalSnapshot = TSnapsh
       await clearJournal(params.journalKey);
     } catch (error) {
       rollbackError = error;
+      // The original journal is still sufficient if recording the failed rollback also fails.
       await writeJournal(params.journalKey, {
         version: 1,
         flow: params.flow,
         createdAt: new Date().toISOString(),
         stage: "rollback_failed",
         snapshot: params.journalSnapshot ?? params.snapshot,
-        errorMessage: `${getErrorMessage(commitError)} | rollback: ${getErrorMessage(error)}`,
-      });
+      }).catch(() => undefined);
     }
     if (rollbackError) {
       throw new RecoverableCommitError({

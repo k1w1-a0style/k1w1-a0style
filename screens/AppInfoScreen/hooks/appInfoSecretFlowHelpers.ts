@@ -104,22 +104,16 @@ export async function persistAppliedSecretTokens(tokens: AppliedSecretTokens, op
 }
 
 type GitHubHydrationOps = {
-  clearRecentRepos: () => void | Promise<void>;
-  addRecentRepo: (repo: string) => void;
-  setLinkedRepo: (repo: string | null, branch: string | null) => void;
+  replaceRecentRepos: (repos: string[]) => Promise<void>;
+  setLinkedRepo: (repo: string | null, branch: string | null, expectedProjectId?: string, skipIfProjectChanged?: boolean) => Promise<void>;
 };
 
 export async function hydrateGitHubSelectionFromBackup(
   github: SecretBackupPayloadV1["github"],
   ops: GitHubHydrationOps,
+  expectedProjectId?: string,
+  skipIfProjectChanged = false,
 ): Promise<void> {
-  await ops.clearRecentRepos();
-  for (const repo of [...github.recentRepos].reverse()) {
-    try {
-      ops.addRecentRepo(repo);
-    } catch {
-      // ignore duplicates / no-op
-    }
-  }
-  ops.setLinkedRepo(github.linkedRepo, github.linkedBranch);
+  await ops.replaceRecentRepos(github.recentRepos);
+  await ops.setLinkedRepo(github.linkedRepo, github.linkedBranch, expectedProjectId, skipIfProjectChanged);
 }

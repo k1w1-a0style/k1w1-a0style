@@ -13,10 +13,10 @@ describe("useAppInfoScreen secure backup flow split invariants", () => {
 
     expect(flow).toContain("const persistImportedConnectionSecrets = useCallback(async (payload: SecretBackupPayloadV1) => {");
     expect(flow).toContain("const persistImportedTokenSecrets = useCallback(async (payload: SecretBackupPayloadV1) => {");
-    expect(flow).toContain("const hydrateImportedGitHubSelection = useCallback(async (payload: SecretBackupPayloadV1) => {");
+    expect(flow).toContain("const hydrateImportedGitHubSelection = useCallback(async (payload: SecretBackupPayloadV1, projectId?: string, restoring = false) => {");
     expect(flow).toContain("await persistImportedConnectionSecrets(payload);");
     expect(flow).toContain("await persistImportedTokenSecrets(payload);");
-    expect(flow).toContain("await hydrateImportedGitHubSelection(payload);");
+    expect(flow).toContain("await hydrateImportedGitHubSelection(payload, projectId, restoring);");
     expect(flow).toContain("aiConfig: config,");
     expect(flow).toContain("const importedAiConfig = imported.kind === \"config-secret-snapshot\"");
     expect(flow).toContain("assertImportedConfigAllowed(importedAiConfig);");

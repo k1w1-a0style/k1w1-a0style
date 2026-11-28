@@ -5,6 +5,7 @@ import React, {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
 } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
@@ -28,6 +29,7 @@ type GitHubContextValue = {
   recentRepos: string[];
   addRecentRepo: (repo: string) => void;
   clearRecentRepos: () => void;
+  replaceRecentRepos: (repos: string[]) => Promise<void>;
 };
 
 const RECENT_REPOS_KEY = GITHUB_STORAGE_KEYS.RECENT_REPOS;
@@ -42,6 +44,8 @@ export const GitHubProvider: React.FC<{ children: React.ReactNode }> = ({
   const { projectData, setLinkedRepo } = useProject();
   const [recentRepos, setRecentRepos] = useState<string[]>([]);
   const [hydrated, setHydrated] = useState(false);
+  const recentReposRef = useRef<string[]>([]);
+  const recentWriteTail = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     const load = async () => {
@@ -53,7 +57,9 @@ export const GitHubProvider: React.FC<{ children: React.ReactNode }> = ({
 
         if (storedRecent) {
           const parsed = JSON.parse(storedRecent) as unknown;
-          setRecentRepos(normalizeStoredRecentRepos(parsed));
+          const normalized = normalizeStoredRecentRepos(parsed);
+          recentReposRef.current = normalized;
+          setRecentRepos(normalized);
         }
         await Promise.all([
           runCleanupTask(
@@ -74,9 +80,32 @@ export const GitHubProvider: React.FC<{ children: React.ReactNode }> = ({
     load();
   }, []);
 
-  const persistRecent = useCallback(async (repos: string[]) => {
-    await AsyncStorage.setItem(RECENT_REPOS_KEY, JSON.stringify(repos));
+  const updateRecentRepos = useCallback((update: (previous: string[]) => string[]) => {
+    const write = recentWriteTail.current.then(async () => {
+      const next = update(recentReposRef.current);
+      await AsyncStorage.setItem(RECENT_REPOS_KEY, JSON.stringify(next));
+      recentReposRef.current = next;
+      setRecentRepos(next);
+    });
+    recentWriteTail.current = write.catch(() => undefined);
+    return write;
   }, []);
+
+  const replaceRecentRepos = useCallback((repos: string[]) =>
+    updateRecentRepos(() => normalizeStoredRecentRepos(repos)), [updateRecentRepos]);
+
+  const addRecentRepo = useCallback((repo: string) => {
+    if (!repo) return;
+    void updateRecentRepos((previous) => mergeRecentRepo(previous, repo)).catch((error) => {
+      logger.error("[GitHubContext] RecentRepos persist failed", { error });
+    });
+  }, [updateRecentRepos]);
+
+  const clearRecentRepos = useCallback(() => {
+    void replaceRecentRepos([]).catch((error) => {
+      logger.error("[GitHubContext] clear persist failed", { error });
+    });
+  }, [replaceRecentRepos]);
 
   const setActiveRepo = useCallback(
     (repo: string | null) => {
@@ -86,17 +115,9 @@ export const GitHubProvider: React.FC<{ children: React.ReactNode }> = ({
       void setLinkedRepo(normalizedRepo, undefined).catch((e) => {
         logger.error("[GitHubContext] LinkedRepo update failed", { err: e });
       });
-      if (repo) {
-        setRecentRepos((prev) => {
-          const next = mergeRecentRepo(prev, repo);
-          persistRecent(next).catch((e) => {
-            logger.error("[GitHubContext] RecentRepos persist failed", { err: e });
-          });
-          return next;
-        });
-      }
+      if (repo) addRecentRepo(repo);
     },
-    [persistRecent, projectData?.linkedRepo, setLinkedRepo],
+    [addRecentRepo, projectData?.linkedRepo, setLinkedRepo],
   );
 
   const setActiveBranch = useCallback(
@@ -122,27 +143,6 @@ export const GitHubProvider: React.FC<{ children: React.ReactNode }> = ({
     [hydrated, projectData?.linkedBranch],
   );
 
-  const addRecentRepo = useCallback(
-    (repo: string) => {
-      if (!repo) return;
-      setRecentRepos((prev) => {
-        const next = mergeRecentRepo(prev, repo);
-        persistRecent(next).catch((e) => {
-          logger.error("[GitHubContext] RecentRepos persist failed", { err: e });
-        });
-        return next;
-      });
-    },
-    [persistRecent],
-  );
-
-  const clearRecentRepos = useCallback(() => {
-    setRecentRepos([]);
-    persistRecent([]).catch((e) =>
-      logger.error("[GitHubContext] clear persist failed", { err: e }),
-    );
-  }, [persistRecent]);
-
   const value: GitHubContextValue = useMemo(
     () => ({
       activeRepo,
@@ -152,8 +152,9 @@ export const GitHubProvider: React.FC<{ children: React.ReactNode }> = ({
       recentRepos,
       addRecentRepo,
       clearRecentRepos,
+      replaceRecentRepos,
     }),
-    [activeRepo, setActiveRepo, activeBranch, setActiveBranch, recentRepos, addRecentRepo, clearRecentRepos],
+    [activeRepo, setActiveRepo, activeBranch, setActiveBranch, recentRepos, addRecentRepo, clearRecentRepos, replaceRecentRepos],
   );
 
   return <GitHubContext.Provider value={value}>{children}</GitHubContext.Provider>;

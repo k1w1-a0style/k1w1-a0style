@@ -33,6 +33,15 @@ function resolveStaticStatusKeys(): string[] {
     STORAGE_KEYS.CI_LITE_LAST_JOB_ID,
     STORAGE_KEYS.CI_LITE_LAST_RUN_ID,
     STORAGE_KEYS.CI_LITE_LAST_CONCLUSION,
+    STORAGE_KEYS.CRED_KEY_EXISTS_DEV,
+    STORAGE_KEYS.CRED_KEY_EXISTS_PREVIEW,
+    STORAGE_KEYS.CRED_KEY_EXISTS_PRODUCTION,
+    `${STORAGE_KEYS.CRED_KEY_EXISTS_DEV}_state`,
+    `${STORAGE_KEYS.CRED_KEY_EXISTS_PREVIEW}_state`,
+    `${STORAGE_KEYS.CRED_KEY_EXISTS_PRODUCTION}_state`,
+    `${STORAGE_KEYS.CRED_KEY_EXISTS_DEV}_detail`,
+    `${STORAGE_KEYS.CRED_KEY_EXISTS_PREVIEW}_detail`,
+    `${STORAGE_KEYS.CRED_KEY_EXISTS_PRODUCTION}_detail`,
   ];
 }
 
@@ -59,18 +68,21 @@ async function resolveStatusKeysToReset(): Promise<string[]> {
   const dynamicKeys = allKeys.filter((key) =>
     dynamicPrefixes.some((prefix) => key.startsWith(prefix)),
   );
-  const scopedStatusKeys = [
-    STORAGE_KEYS.CRED_KEY_EXISTS_DEV,
-    STORAGE_KEYS.CRED_KEY_EXISTS_PREVIEW,
-    STORAGE_KEYS.CRED_KEY_EXISTS_PRODUCTION,
-    `${STORAGE_KEYS.CRED_KEY_EXISTS_DEV}_state`,
-    `${STORAGE_KEYS.CRED_KEY_EXISTS_PREVIEW}_state`,
-    `${STORAGE_KEYS.CRED_KEY_EXISTS_PRODUCTION}_state`,
-    `${STORAGE_KEYS.CRED_KEY_EXISTS_DEV}_detail`,
-    `${STORAGE_KEYS.CRED_KEY_EXISTS_PREVIEW}_detail`,
-    `${STORAGE_KEYS.CRED_KEY_EXISTS_PRODUCTION}_detail`,
-  ];
-  return [...new Set([...resolveStaticStatusKeys(), ...scopedStatusKeys, ...dynamicKeys])];
+  return [...new Set([...resolveStaticStatusKeys(), ...dynamicKeys])];
+}
+
+export function isValidDerivedStatusSnapshot(value: unknown): value is SecretImportDerivedStatusSnapshot {
+  if (!value || typeof value !== "object" || !("entries" in value) || !Array.isArray(value.entries)) {
+    return false;
+  }
+  const fixedKeys = new Set(resolveStaticStatusKeys());
+  const scopedPrefixes = resolveDynamicStatusPrefixes();
+  return value.entries.every((entry: unknown) => {
+    if (!Array.isArray(entry) || entry.length !== 2) return false;
+    const [key, stored] = entry;
+    return typeof key === "string" && typeof stored === "string" &&
+      (fixedKeys.has(key) || scopedPrefixes.some((prefix) => key.startsWith(prefix)));
+  });
 }
 
 export async function snapshotDerivedStatusBeforeSecretImport(): Promise<SecretImportDerivedStatusSnapshot> {

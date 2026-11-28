@@ -4,7 +4,7 @@ import * as SecureStore from "expo-secure-store";
 import { renderHook, act, waitFor } from "@testing-library/react-native";
 
 import { AIProvider, useAI } from "../contexts/AIContext";
-import { CONFIG_STORAGE_KEY } from "../contexts/AIContext/helpers";
+import { AI_KEYS_SECURE_KEY, CONFIG_STORAGE_KEY } from "../contexts/AIContext/helpers";
 
 describe("AIContext redacted config persistence", () => {
   beforeEach(() => {
@@ -186,8 +186,8 @@ describe("AIContext redacted config persistence", () => {
       }),
     ).not.toThrow();
 
-    act(() => {
-      result.current.applyImportedConfig({
+    await act(async () => {
+      await result.current.applyImportedConfig({
         ...result.current.config,
         apiKeys: {
           groq: [],
@@ -202,6 +202,10 @@ describe("AIContext redacted config persistence", () => {
     await waitFor(() => {
       expect(result.current.config.apiKeys.openai).toEqual(["sk-imported-openai"]);
     });
+    expect(await SecureStore.getItemAsync(AI_KEYS_SECURE_KEY)).toContain("sk-imported-openai");
+    const redacted = await AsyncStorage.getItem(CONFIG_STORAGE_KEY);
+    expect(redacted).toContain("llama-3.1-8b-instant");
+    expect(redacted).not.toContain("sk-imported-openai");
   });
 
   it("does not finalize redacted ai_config_v4 when legacy->SecureStore migration fails", async () => {

@@ -69,11 +69,12 @@ const getSecureToken = async (key: string): Promise<string | null> => {
   return read.value;
 };
 
-const deleteSecureToken = async (key: string): Promise<void> => {
+const deleteSecureToken = async (key: string, strict = false): Promise<void> => {
   try {
     await SecureStore.deleteItemAsync(key);
   } catch (error: unknown) {
     logger.error("[SecureStore] Löschen fehlgeschlagen", { key, err: error });
+    if (strict) throw error;
   }
 };
 
@@ -108,14 +109,19 @@ export const saveGitHubToken = async (token: string): Promise<void> => {
   await saveSecureToken(TOKEN_KEYS.github, token);
 };
 
-export const getGitHubToken = async (): Promise<string | null> => {
+export const getGitHubToken = async (strict = false): Promise<string | null> => {
+  if (strict) {
+    const current = await getSecureToken(TOKEN_KEYS.github);
+    const legacy = await getSecureToken(LEGACY_GH_TOKEN_KEY);
+    return current || legacy;
+  }
   await migrateLegacyToken(LEGACY_GH_TOKEN_KEY, TOKEN_KEYS.github);
   return getSecureToken(TOKEN_KEYS.github);
 };
 
-export const deleteGitHubToken = async (): Promise<void> => {
-  await deleteSecureToken(TOKEN_KEYS.github);
-  await deleteSecureToken(LEGACY_GH_TOKEN_KEY);
+export const deleteGitHubToken = async (strict = false): Promise<void> => {
+  await deleteSecureToken(TOKEN_KEYS.github, strict);
+  await deleteSecureToken(LEGACY_GH_TOKEN_KEY, strict);
 };
 
 export const hasValidGitHubToken = async (): Promise<boolean> => {
@@ -130,14 +136,19 @@ export const saveExpoToken = async (token: string): Promise<void> => {
   await saveSecureToken(TOKEN_KEYS.expo, token);
 };
 
-export const getExpoToken = async (): Promise<string | null> => {
+export const getExpoToken = async (strict = false): Promise<string | null> => {
+  if (strict) {
+    const current = await getSecureToken(TOKEN_KEYS.expo);
+    const legacy = await getSecureToken(LEGACY_EXPO_TOKEN_KEY);
+    return current || legacy;
+  }
   await migrateLegacyToken(LEGACY_EXPO_TOKEN_KEY, TOKEN_KEYS.expo);
   return getSecureToken(TOKEN_KEYS.expo);
 };
 
-export const deleteExpoToken = async (): Promise<void> => {
-  await deleteSecureToken(TOKEN_KEYS.expo);
-  await deleteSecureToken(LEGACY_EXPO_TOKEN_KEY);
+export const deleteExpoToken = async (strict = false): Promise<void> => {
+  await deleteSecureToken(TOKEN_KEYS.expo, strict);
+  await deleteSecureToken(LEGACY_EXPO_TOKEN_KEY, strict);
 };
 
 export const hasValidExpoToken = async (): Promise<boolean> => {
@@ -157,7 +168,11 @@ const saveOptionalScopedKey = async (storageKey: string, key: string): Promise<v
   await saveSecureToken(storageKey, v);
 };
 
-export const getWorkflowAdminKey = async (): Promise<string | null> => {
+export const getWorkflowAdminKey = async (strict = false): Promise<string | null> => {
+  if (strict) {
+    const current = await getSecureToken(WORKFLOW_ADMIN_KEY);
+    return current || await getSecureToken(LEGACY_EDGE_ADMIN_KEY);
+  }
   const workflowRead = await readSecureToken(WORKFLOW_ADMIN_KEY);
   if (workflowRead.unreadable) {
     throw new SecureTokenReadError(WORKFLOW_ADMIN_KEY, workflowRead.errorMessage ?? "unbekannter Fehler");
@@ -186,8 +201,8 @@ export const saveWorkflowAdminKey = async (key: string): Promise<void> => {
   await saveOptionalScopedKey(WORKFLOW_ADMIN_KEY, key);
 };
 
-export const deleteWorkflowAdminKey = async (): Promise<void> => {
-  await deleteSecureToken(WORKFLOW_ADMIN_KEY);
+export const deleteWorkflowAdminKey = async (strict = false): Promise<void> => {
+  await deleteSecureToken(WORKFLOW_ADMIN_KEY, strict);
 };
 
 export const getAndroidKeystoreExportAdminKey = async (): Promise<string | null> => {
@@ -198,8 +213,8 @@ export const saveAndroidKeystoreExportAdminKey = async (key: string): Promise<vo
   await saveOptionalScopedKey(ANDROID_KEYSTORE_EXPORT_ADMIN_KEY, key);
 };
 
-export const deleteAndroidKeystoreExportAdminKey = async (): Promise<void> => {
-  await deleteSecureToken(ANDROID_KEYSTORE_EXPORT_ADMIN_KEY);
+export const deleteAndroidKeystoreExportAdminKey = async (strict = false): Promise<void> => {
+  await deleteSecureToken(ANDROID_KEYSTORE_EXPORT_ADMIN_KEY, strict);
 };
 
 export const getSigningAdminKey = async (): Promise<string | null> => {
@@ -210,8 +225,8 @@ export const saveSigningAdminKey = async (key: string): Promise<void> => {
   await saveOptionalScopedKey(SIGNING_ADMIN_KEY, key);
 };
 
-export const deleteSigningAdminKey = async (): Promise<void> => {
-  await deleteSecureToken(SIGNING_ADMIN_KEY);
+export const deleteSigningAdminKey = async (strict = false): Promise<void> => {
+  await deleteSecureToken(SIGNING_ADMIN_KEY, strict);
 };
 
 export const getLegacyEdgeAdminKey = async (): Promise<string | null> => {
@@ -242,6 +257,6 @@ export const saveSigningMasterKey = async (key: string): Promise<void> => {
   await saveSecureToken(SIGNING_MASTER_KEY, v);
 };
 
-export const deleteSigningMasterKey = async (): Promise<void> => {
-  await deleteSecureToken(SIGNING_MASTER_KEY);
+export const deleteSigningMasterKey = async (strict = false): Promise<void> => {
+  await deleteSecureToken(SIGNING_MASTER_KEY, strict);
 };

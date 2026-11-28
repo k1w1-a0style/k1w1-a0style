@@ -2,7 +2,6 @@
 // REFACTORED: models + types → models.ts, helpers → helpers.ts
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import type { AIConfig, AIContextProps, AllAIProviders, ProviderLimitStatus, QualityMode } from "./models";
 import {
@@ -32,6 +31,15 @@ export function AIProvider({ children }: { children: React.ReactNode }) {
   const [allowConfigPersistence, setAllowConfigPersistence] = useState(false);
   const didLoad = useRef(false);
   const persistConfigTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const persistenceTail = useRef<Promise<void>>(Promise.resolve());
+  const committedImport = useRef<AIConfig | null>(null);
+  const pendingImport = useRef<AIConfig | null>(null);
+
+  const queuePersistence = useCallback((write: () => Promise<void>) => {
+    const operation = persistenceTail.current.then(write);
+    persistenceTail.current = operation.catch(() => undefined);
+    return operation;
+  }, []);
 
   useEffect(() => {
     (async () => {
@@ -80,18 +88,15 @@ export function AIProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (!didLoad.current) return;
-    if (!allowConfigPersistence) return;
-    const redacted: AIConfig = { ...config, apiKeys: { ...DEFAULT_CONFIG.apiKeys } };
+    if (config === pendingImport.current) pendingImport.current = null;
+    if (!didLoad.current || !allowConfigPersistence || pendingImport.current || config === committedImport.current) return;
 
     if (persistConfigTimeoutRef.current) {
       clearTimeout(persistConfigTimeoutRef.current);
     }
 
     persistConfigTimeoutRef.current = setTimeout(() => {
-      AsyncStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(redacted)).catch(
-        () => undefined,
-      );
+      void queuePersistence(() => persistRedactedConfig(config)).catch(() => undefined);
       persistConfigTimeoutRef.current = null;
     }, CONFIG_PERSIST_DEBOUNCE_MS);
 
@@ -101,19 +106,16 @@ export function AIProvider({ children }: { children: React.ReactNode }) {
         persistConfigTimeoutRef.current = null;
       }
     };
-  }, [allowConfigPersistence, config]);
+  }, [allowConfigPersistence, config, queuePersistence]);
 
   useEffect(() => {
-    if (!didLoad.current) return;
-    if (!secureApiKeysReadable) return;
+    if (!didLoad.current || !secureApiKeysReadable || pendingImport.current || config.apiKeys === committedImport.current?.apiKeys) return;
 
-    // Produktive KI-Requests laufen seit Patch 500 ausschliesslich ueber den Edge-Proxy
-    // (`invokeK1w1Handler(...)`). Die API-Keys bleiben deshalb nur im AIContext-State
-    // und im SecureStore-Persistenzpfad; wir spiegeln sie nicht mehr in Legacy-In-Memory-Manager.
-    saveSecureApiKeys(config.apiKeys).catch((error) => {
+    // Produktive KI-Requests laufen ausschliesslich ueber den Edge-Proxy.
+    void queuePersistence(() => saveSecureApiKeys(config.apiKeys)).catch((error) => {
       console.error("[AIContext] SecureStore write for ai_api_keys_v1 failed.", error);
     });
-  }, [config.apiKeys, secureApiKeysReadable]);
+  }, [config.apiKeys, secureApiKeysReadable, queuePersistence]);
 
   useEffect(() => () => {
     if (persistConfigTimeoutRef.current) {
@@ -134,12 +136,25 @@ export function AIProvider({ children }: { children: React.ReactNode }) {
   const applyImportedConfig = useCallback((next: AIConfig) => {
     const importedKeys = normalizeApiKeys(next.apiKeys);
     assertImportedConfigAllowed({ ...next, apiKeys: importedKeys });
-    if (!secureApiKeysReadable) {
-      setConfigState((prev) => ({ ...next, apiKeys: normalizeApiKeys(prev.apiKeys) }));
-      return;
+    if (!didLoad.current || !secureApiKeysReadable) {
+      throw new Error("Die aktuelle KI-Konfiguration kann nicht sicher ersetzt werden.");
     }
-    setConfigState({ ...next, apiKeys: importedKeys });
-  }, [assertImportedConfigAllowed, secureApiKeysReadable]);
+    if (persistConfigTimeoutRef.current) {
+      clearTimeout(persistConfigTimeoutRef.current);
+      persistConfigTimeoutRef.current = null;
+    }
+    const imported = { ...next, apiKeys: importedKeys };
+    pendingImport.current = imported;
+    return queuePersistence(async () => {
+      await saveSecureApiKeys(importedKeys);
+      await persistRedactedConfig(imported);
+      committedImport.current = imported;
+      setConfigState(imported);
+    }).catch((error: unknown) => {
+      if (pendingImport.current === imported) pendingImport.current = null;
+      throw error;
+    });
+  }, [assertImportedConfigAllowed, queuePersistence, secureApiKeysReadable]);
 
   const updateConfig = useCallback((patch: Partial<AIConfig>) => {
     setConfigState((prev) => ({ ...prev, ...patch }));

@@ -123,37 +123,30 @@ describe("appInfoSecretFlowHelpers", () => {
     ]);
   });
 
-  test("hydrateGitHubSelectionFromBackup replays repo history in reverse order and sets active pair", async () => {
-    const events: string[] = [];
+  test("hydrateGitHubSelectionFromBackup awaits history persistence and applies the scoped active pair", async () => {
+    const events: unknown[] = [];
 
     await hydrateGitHubSelectionFromBackup(
       {
         linkedRepo: "owner/main",
         linkedBranch: "main",
-        recentRepos: ["owner/one", "owner/two", "owner/two"],
+        recentRepos: ["owner/one", "owner/two"],
       },
       {
-        clearRecentRepos: async () => {
-          events.push("clear");
+        replaceRecentRepos: async (repos) => {
+          await Promise.resolve();
+          events.push(repos);
         },
-        addRecentRepo: (repo) => {
-          if (repo === "owner/two") {
-            if (events.includes("add:owner/two")) throw new Error("duplicate");
-          }
-          events.push(`add:${repo}`);
-        },
-        setLinkedRepo: (repo, branch) => {
-          events.push(`set:${repo}:${branch}`);
+        setLinkedRepo: async (repo, branch, projectId) => {
+          await Promise.resolve();
+          events.push({ repo, branch, projectId });
         },
       },
+      "project-01",
     );
-
     expect(events).toEqual([
-      "clear",
-      "add:owner/two",
-      "add:owner/one",
-      "set:owner/main:main",
+      ["owner/one", "owner/two"],
+      { repo: "owner/main", branch: "main", projectId: "project-01" },
     ]);
   });
-
 });

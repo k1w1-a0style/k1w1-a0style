@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Alert } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as SecureStore from "expo-secure-store";
@@ -11,7 +11,7 @@ import {
 } from "../../../lib/appInfoScopedBackup";
 import { STORAGE_KEYS, legacyClientServiceRoleStorageKeys } from "../../../lib/storageKeys";
 import { getSupabaseAnonKey, saveSupabaseAnonKey } from "../../../lib/supabaseAnonKeyStorage";
-import { persistScopedEasProjectId, readScopedEasProjectId } from "../../../lib/easProjectIdScope";
+import { easProjectIdKeyForRepo, persistScopedEasProjectId, readScopedEasProjectId } from "../../../lib/easProjectIdScope";
 import { normalizeStoredSupabaseRaw } from "../../ConnectionsScreen/utils/validation";
 import {
   deleteAndroidKeystoreExportAdminKey,
@@ -47,12 +47,14 @@ import { resolveEasProjectIdImportDecision } from "./easProjectIdImportHelpers";
 import { importEncryptedScopedBackup, exportEncryptedScopedBackup } from "./importExportHelpers";
 import { getImportExportErrorMessage, isImportExportAborted } from "./importExportErrorHelpers";
 import {
+  isValidDerivedStatusSnapshot,
   resetDerivedStatusAfterSecretImport,
   restoreDerivedStatusAfterSecretImportRollback,
   snapshotDerivedStatusBeforeSecretImport,
   type SecretImportDerivedStatusSnapshot,
 } from "./secretImportStatusReset";
 import type { AIConfig } from "../../../contexts/AIContext/models";
+import { loadSecureApiKeys } from "../../../contexts/AIContext/helpers";
 
 export type SecureBackupRequest =
   | { mode: "export"; scope: SecureBackupScope }
@@ -61,6 +63,13 @@ export type SecureBackupRequest =
 type SecureBackupImportSnapshot = {
   secrets: SecretBackupPayloadV1;
   derivedStatus: SecretImportDerivedStatusSnapshot;
+  aiConfig?: AIConfig;
+  projectId?: string;
+  connections?: {
+    supabaseRaw: string | null;
+    supabaseUrl: string | null;
+    easTarget?: { repoFullName: string; value: string | null };
+  };
 };
 
 type SecureBackupImportJournalSnapshot = {
@@ -68,14 +77,19 @@ type SecureBackupImportJournalSnapshot = {
   secureRollbackSnapshotStored: true;
 };
 
+const SECURE_BACKUP_IMPORT_JOURNAL_KEY = "secure_backup_import_recoverable_journal_v1";
+let secureBackupInProgress = false;
+
 export const SECURE_BACKUP_IMPORT_ROLLBACK_SNAPSHOT_KEY = "secure_backup_import_recoverable_snapshot_v1";
 
 function isValidSecureBackupImportSnapshot(value: unknown): value is SecureBackupImportSnapshot {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const parsed = value as { secrets?: unknown; derivedStatus?: unknown };
-  if (!parsed.secrets || typeof parsed.secrets !== "object" || Array.isArray(parsed.secrets)) return false;
-  if (!parsed.derivedStatus || typeof parsed.derivedStatus !== "object" || Array.isArray(parsed.derivedStatus)) return false;
-  return true;
+  const parsed = value as Partial<SecureBackupImportSnapshot>;
+  return parsed.secrets?.kind === "secret-snapshot" &&
+    parsed.secrets.version === 1 &&
+    Boolean(parsed.secrets.connections && parsed.secrets.tokens && parsed.secrets.ciSecrets && parsed.secrets.github) &&
+    Array.isArray(parsed.secrets.github.recentRepos) &&
+    isValidDerivedStatusSnapshot(parsed.derivedStatus);
 }
 
 export async function persistSecureBackupImportRollbackSnapshot(snapshot: SecureBackupImportSnapshot): Promise<void> {
@@ -84,7 +98,7 @@ export async function persistSecureBackupImportRollbackSnapshot(snapshot: Secure
 
 export async function readSecureBackupImportRollbackSnapshot(): Promise<SecureBackupImportSnapshot | null> {
   const raw = await SecureStore.getItemAsync(SECURE_BACKUP_IMPORT_ROLLBACK_SNAPSHOT_KEY);
-  if (!raw) return null;
+  if (raw === null) return null;
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw) as unknown;
@@ -101,23 +115,11 @@ export async function clearSecureBackupImportRollbackSnapshot(): Promise<void> {
   await SecureStore.deleteItemAsync(SECURE_BACKUP_IMPORT_ROLLBACK_SNAPSHOT_KEY);
 }
 
-async function readSecretOrNull(read: () => Promise<string | null>): Promise<string | null> {
-  try {
-    const value = await read();
-    const trimmed = String(value ?? "").trim();
-    return trimmed || null;
-  } catch {
-    return null;
-  }
-}
-
-async function readStorageOrNull(key: string): Promise<string | null> {
-  try {
-    const value = await AsyncStorage.getItem(key);
-    const trimmed = String(value ?? "").trim();
-    return trimmed || null;
-  } catch {
-    return null;
+async function restoreOptionalStorageValue(key: string, value: string | null): Promise<void> {
+  if (value === null) {
+    await AsyncStorage.removeItem(key);
+  } else {
+    await AsyncStorage.setItem(key, value);
   }
 }
 
@@ -125,9 +127,8 @@ type GitHubSelectionDeps = {
   activeRepo: string | null;
   activeBranch: string | null;
   recentRepos: string[];
-  addRecentRepo: (repo: string) => void | Promise<void>;
-  clearRecentRepos: () => void | Promise<void>;
-  setLinkedRepo: (repo: string | null, branch?: string | null) => void | Promise<void>;
+  replaceRecentRepos: (repos: string[]) => Promise<void>;
+  setLinkedRepo: (repo: string | null, branch: string | null, expectedProjectId?: string, skipIfProjectChanged?: boolean) => Promise<void>;
 };
 
 async function removeLegacyClientServiceRoleKeys(): Promise<void> {
@@ -165,31 +166,31 @@ export function getSecureBackupImportSuccessMessage(input: {
 
 export function useAppInfoSecureBackupFlow(params: {
   config: AIConfig;
-  applyImportedConfig: (next: AIConfig) => void;
+  applyImportedConfig: (next: AIConfig) => Promise<void>;
+  projectId?: string;
   assertImportedConfigAllowed: (next: AIConfig) => void;
   github: GitHubSelectionDeps;
 }) {
   const { config, applyImportedConfig, assertImportedConfigAllowed, github } = params;
   const [secureBackupRequest, setSecureBackupRequest] = useState<SecureBackupRequest | null>(null);
   const [secureBackupBusy, setSecureBackupBusy] = useState(false);
-  const SECURE_BACKUP_IMPORT_JOURNAL_KEY = "secure_backup_import_recoverable_journal_v1";
+  const activeProjectIdRef = useRef(params.projectId);
+  activeProjectIdRef.current = params.projectId;
 
   const collectSecretBackupPayload = useCallback(async () => {
     const [githubToken, expoToken, workflowAdminKey, androidKeystoreExportAdminKey, signingAdminKey, signingMasterKey] = await Promise.all([
-      readSecretOrNull(getGitHubToken),
-      readSecretOrNull(getExpoToken),
-      readSecretOrNull(getWorkflowAdminKey),
-      readSecretOrNull(getAndroidKeystoreExportAdminKey),
-      readSecretOrNull(getSigningAdminKey),
-      readSecretOrNull(getSigningMasterKey),
+      getGitHubToken(true),
+      getExpoToken(true),
+      getWorkflowAdminKey(true),
+      getAndroidKeystoreExportAdminKey(),
+      getSigningAdminKey(),
+      getSigningMasterKey(),
     ]);
 
-    await removeLegacyClientServiceRoleKeys();
-
     const [supabaseRaw, supabaseUrl, supabaseAnonKey, easProjectId] = await Promise.all([
-      readStorageOrNull(STORAGE_KEYS.SUPABASE_RAW),
-      readStorageOrNull(STORAGE_KEYS.SUPABASE_URL),
-      readSecretOrNull(getSupabaseAnonKey),
+      AsyncStorage.getItem(STORAGE_KEYS.SUPABASE_RAW),
+      AsyncStorage.getItem(STORAGE_KEYS.SUPABASE_URL),
+      getSupabaseAnonKey(true),
       readScopedEasProjectId(github.activeRepo),
     ]);
 
@@ -218,65 +219,52 @@ export function useAppInfoSecureBackupFlow(params: {
     const easProjectIdDecision = resolveEasProjectIdImportDecision(c.easProjectId);
 
     await removeLegacyClientServiceRoleKeys();
-    const writes: Promise<unknown>[] = [
-      AsyncStorage.setItem(STORAGE_KEYS.SUPABASE_RAW, normalizedSupabaseRaw),
-      AsyncStorage.setItem(STORAGE_KEYS.SUPABASE_URL, c.supabaseUrl),
-      saveSupabaseAnonKey(c.supabaseAnonKey),
-    ];
+    await AsyncStorage.setItem(STORAGE_KEYS.SUPABASE_RAW, normalizedSupabaseRaw);
+    await AsyncStorage.setItem(STORAGE_KEYS.SUPABASE_URL, c.supabaseUrl);
+    await saveSupabaseAnonKey(c.supabaseAnonKey, true);
 
-    if (easProjectIdDecision.mode === "set") {
-      writes.push(
-        persistScopedEasProjectId({
-          projectId: easProjectIdDecision.value,
-          repoFullName: importRepoScope,
-        }),
-      );
-    } else if (easProjectIdDecision.mode === "clear") {
-      writes.push(
-        persistScopedEasProjectId({
-          projectId: "",
-          repoFullName: importRepoScope,
-        }),
-      );
-    } else {
-      logger.warn("[useAppInfoScreen] Ignoriere ungueltige EAS Project ID aus Secret-Import.", {
-        easProjectIdPreview: easProjectIdDecision.value.slice(0, 8),
-      });
+    if (easProjectIdDecision.mode === "skip-invalid") {
+      logger.warn("[useAppInfoScreen] Ignoriere ungueltige EAS Project ID aus Secret-Import.");
+      return;
     }
-
-    await Promise.all(writes);
+    await persistScopedEasProjectId({
+      projectId: easProjectIdDecision.mode === "set" ? easProjectIdDecision.value : "",
+      repoFullName: importRepoScope,
+    });
   }, []);
 
   const persistImportedTokenSecrets = useCallback(async (payload: SecretBackupPayloadV1) => {
     const tokens = readAppliedSecretTokens(payload);
     await persistAppliedSecretTokens(tokens, {
       saveGitHubToken,
-      deleteGitHubToken,
+      deleteGitHubToken: () => deleteGitHubToken(true),
       saveExpoToken,
-      deleteExpoToken,
+      deleteExpoToken: () => deleteExpoToken(true),
       saveWorkflowAdminKey,
-      deleteWorkflowAdminKey,
+      deleteWorkflowAdminKey: () => deleteWorkflowAdminKey(true),
       saveAndroidKeystoreExportAdminKey,
-      deleteAndroidKeystoreExportAdminKey,
+      deleteAndroidKeystoreExportAdminKey: () => deleteAndroidKeystoreExportAdminKey(true),
       saveSigningAdminKey,
-      deleteSigningAdminKey,
+      deleteSigningAdminKey: () => deleteSigningAdminKey(true),
       saveSigningMasterKey,
-      deleteSigningMasterKey,
+      deleteSigningMasterKey: () => deleteSigningMasterKey(true),
     });
   }, []);
 
-  const hydrateImportedGitHubSelection = useCallback(async (payload: SecretBackupPayloadV1) => {
+  const hydrateImportedGitHubSelection = useCallback(async (payload: SecretBackupPayloadV1, projectId?: string, restoring = false) => {
     await hydrateGitHubSelectionFromBackup(payload.github, {
-      clearRecentRepos: github.clearRecentRepos,
-      addRecentRepo: github.addRecentRepo,
-      setLinkedRepo: github.setLinkedRepo,
-    });
-  }, [github.addRecentRepo, github.clearRecentRepos, github.setLinkedRepo]);
+      replaceRecentRepos: github.replaceRecentRepos,
+      setLinkedRepo: async (repo, branch, expectedProjectId, skipIfProjectChanged) => {
+        if (restoring && expectedProjectId && expectedProjectId !== activeProjectIdRef.current) return;
+        await github.setLinkedRepo(repo, branch, expectedProjectId, skipIfProjectChanged);
+      },
+    }, projectId, restoring);
+  }, [github.replaceRecentRepos, github.setLinkedRepo]);
 
-  const applySecretBackupPayloadCore = useCallback(async (payload: SecretBackupPayloadV1) => {
+  const applySecretBackupPayloadCore = useCallback(async (payload: SecretBackupPayloadV1, projectId?: string, restoring = false) => {
     await persistImportedConnectionSecrets(payload);
     await persistImportedTokenSecrets(payload);
-    await hydrateImportedGitHubSelection(payload);
+    await hydrateImportedGitHubSelection(payload, projectId, restoring);
   }, [hydrateImportedGitHubSelection, persistImportedConnectionSecrets, persistImportedTokenSecrets]);
 
   const openSecureBackupFlow = useCallback((request: SecureBackupRequest) => {
@@ -326,41 +314,92 @@ export function useAppInfoSecureBackupFlow(params: {
     );
   }, [collectSecretBackupPayload, config]);
 
+  const restoreImportSnapshot = useCallback(async (snapshot: SecureBackupImportSnapshot) => {
+    if (!isValidSecureBackupImportSnapshot(snapshot)) {
+      throw new Error("Secure-Backup-Rollback-Snapshot ist unvollständig.");
+    }
+    await applySecretBackupPayloadCore(snapshot.secrets, snapshot.projectId, true);
+    if (snapshot.connections) {
+      await restoreOptionalStorageValue(STORAGE_KEYS.SUPABASE_RAW, snapshot.connections.supabaseRaw);
+      await restoreOptionalStorageValue(STORAGE_KEYS.SUPABASE_URL, snapshot.connections.supabaseUrl);
+      if (snapshot.connections.easTarget) {
+        const key = easProjectIdKeyForRepo(snapshot.connections.easTarget.repoFullName);
+        if (!key) throw new Error("Das EAS-Ziel des Rollback-Snapshots ist ungültig.");
+        await restoreOptionalStorageValue(key, snapshot.connections.easTarget.value);
+      }
+    }
+    if (snapshot.aiConfig) await applyImportedConfig(snapshot.aiConfig);
+    await restoreDerivedStatusAfterSecretImportRollback(snapshot.derivedStatus);
+  }, [applyImportedConfig, applySecretBackupPayloadCore]);
+
+  const recoverInterruptedImport = useCallback(async () => {
+    const recovered = await recoverFromPendingJournal<SecureBackupImportSnapshot | SecureBackupImportJournalSnapshot>({
+      journalKey: SECURE_BACKUP_IMPORT_JOURNAL_KEY,
+      flow: "secure_backup_import",
+      restoreSnapshot: async (snapshot) => {
+        if ("secrets" in snapshot) {
+          await restoreImportSnapshot(snapshot);
+          return;
+        }
+        const secureRollbackSnapshot = await readSecureBackupImportRollbackSnapshot();
+        if (!secureRollbackSnapshot || snapshot.secureRollbackSnapshotStored !== true) {
+          throw new Error("Wiederherstellung nach vorherigem Import-Abbruch nicht möglich: Rollback-Snapshot fehlt.");
+        }
+        await restoreImportSnapshot(secureRollbackSnapshot);
+      },
+    });
+    if (recovered) {
+      await clearSecureBackupImportRollbackSnapshot().catch(() =>
+        logger.warn("[useAppInfoScreen] Abgeschlossener Rollback-Snapshot konnte nicht entfernt werden."),
+      );
+    }
+    return recovered;
+  }, [restoreImportSnapshot]);
+
   const runSecureBackupImport = useCallback(async (passphrase: string) => {
+    const projectId = activeProjectIdRef.current;
+    if (!projectId) throw new Error("Öffne ein Projekt, bevor du ein Backup importierst.");
     const result = await importEncryptedScopedBackup(passphrase);
+    if (projectId !== activeProjectIdRef.current) {
+      throw new Error("Das aktive Projekt wurde während des Imports gewechselt.");
+    }
     const imported = result.data;
     const importedAiConfig = imported.kind === "config-secret-snapshot"
       ? sanitizeAiConfigFromBackup(imported.aiConfig, config)
       : null;
     const secretPayload = imported.kind === "config-secret-snapshot" ? imported.secrets : imported;
-    await recoverFromPendingJournal<SecureBackupImportSnapshot | SecureBackupImportJournalSnapshot>({
-      journalKey: SECURE_BACKUP_IMPORT_JOURNAL_KEY,
-      flow: "secure_backup_import",
-      restoreSnapshot: async (snapshot) => {
-        if ("secrets" in snapshot) {
-          await applySecretBackupPayloadCore(snapshot.secrets);
-        } else {
-          const secureRollbackSnapshot = await readSecureBackupImportRollbackSnapshot();
-          if (!secureRollbackSnapshot) {
-            throw new Error("Wiederherstellung nach vorherigem Import-Abbruch nicht möglich: Rollback-Snapshot fehlt.");
-          }
-          await applySecretBackupPayloadCore(secureRollbackSnapshot.secrets);
-        }
-        await restoreDerivedStatusAfterSecretImportRollback(snapshot.derivedStatus);
-        await clearSecureBackupImportRollbackSnapshot();
-      },
-    });
     if (importedAiConfig) {
       assertImportedConfigAllowed(importedAiConfig);
+      const secureKeys = await loadSecureApiKeys();
+      if (secureKeys.state === "unreadable") {
+        throw new Error("Die aktuellen KI-Schlüssel konnten für den Rollback nicht gelesen werden.");
+      }
     }
-    const [rollbackSecrets, rollbackDerivedStatus] = await Promise.all([
+    const importRepoScope = secretPayload.github.linkedRepo;
+    const easTargetKey = easProjectIdKeyForRepo(importRepoScope);
+    const [rollbackSecrets, rollbackDerivedStatus, supabaseRaw, supabaseUrl, targetProjectId] = await Promise.all([
       collectSecretBackupPayload(),
       snapshotDerivedStatusBeforeSecretImport(),
+      AsyncStorage.getItem(STORAGE_KEYS.SUPABASE_RAW),
+      AsyncStorage.getItem(STORAGE_KEYS.SUPABASE_URL),
+      easTargetKey ? AsyncStorage.getItem(easTargetKey) : null,
     ]);
 
+    if (projectId !== activeProjectIdRef.current) {
+      throw new Error("Das aktive Projekt wurde während des Imports gewechselt.");
+    }
     const rollbackSnapshot: SecureBackupImportSnapshot = {
       secrets: rollbackSecrets,
       derivedStatus: rollbackDerivedStatus,
+      aiConfig: importedAiConfig ? config : undefined,
+      projectId,
+      connections: {
+        supabaseRaw,
+        supabaseUrl,
+        easTarget: easTargetKey && importRepoScope
+          ? { repoFullName: importRepoScope, value: targetProjectId }
+          : undefined,
+      },
     };
     await persistSecureBackupImportRollbackSnapshot(rollbackSnapshot);
     try {
@@ -373,25 +412,26 @@ export function useAppInfoSecureBackupFlow(params: {
           secureRollbackSnapshotStored: true,
         },
         apply: async () => {
-          await applySecretBackupPayloadCore(secretPayload);
+          if (projectId !== activeProjectIdRef.current) {
+            throw new Error("Das aktive Projekt wurde während des Imports gewechselt.");
+          }
+          await applySecretBackupPayloadCore(secretPayload, projectId);
+          if (importedAiConfig) await applyImportedConfig(importedAiConfig);
           await resetDerivedStatusAfterSecretImport();
+          if (projectId !== activeProjectIdRef.current) {
+            throw new Error("Das aktive Projekt wurde während des Imports gewechselt.");
+          }
         },
-        rollback: async (snapshot) => {
-          await applySecretBackupPayloadCore(snapshot.secrets);
-          await restoreDerivedStatusAfterSecretImportRollback(snapshot.derivedStatus);
-        },
+        rollback: restoreImportSnapshot,
       });
-      await clearSecureBackupImportRollbackSnapshot();
-    } catch (error) {
-      const pendingJournal = await AsyncStorage.getItem(SECURE_BACKUP_IMPORT_JOURNAL_KEY);
-      if (!pendingJournal) {
-        await clearSecureBackupImportRollbackSnapshot();
+    } finally {
+      try {
+        if (await AsyncStorage.getItem(SECURE_BACKUP_IMPORT_JOURNAL_KEY) === null) {
+          await clearSecureBackupImportRollbackSnapshot();
+        }
+      } catch {
+        logger.warn("[useAppInfoScreen] Abgeschlossener Rollback-Snapshot konnte nicht entfernt werden.");
       }
-      throw error;
-    }
-
-    if (importedAiConfig) {
-      applyImportedConfig(importedAiConfig);
     }
 
     const exportDate = safeFormatBackupDate(result.exportDate);
@@ -404,13 +444,18 @@ export function useAppInfoSecureBackupFlow(params: {
         needsCryptoUpgrade: result.needsCryptoUpgrade,
       }),
     );
-  }, [applySecretBackupPayloadCore, applyImportedConfig, assertImportedConfigAllowed, collectSecretBackupPayload, config]);
+  }, [applySecretBackupPayloadCore, applyImportedConfig, assertImportedConfigAllowed, collectSecretBackupPayload, config, restoreImportSnapshot]);
 
   const handleSubmitSecureBackupPassphrase = useCallback(async (passphrase: string) => {
-    if (!secureBackupRequest || secureBackupBusy) return;
+    if (!secureBackupRequest || secureBackupInProgress) return;
 
+    secureBackupInProgress = true;
     setSecureBackupBusy(true);
     try {
+      if (await recoverInterruptedImport()) {
+        Alert.alert("Wiederherstellung abgeschlossen", "Der frühere Import wurde zurückgerollt. Starte den Backup-Vorgang erneut, um fortzufahren.");
+        return;
+      }
       if (secureBackupRequest.mode === "export") {
         await runSecureBackupExport(passphrase, secureBackupRequest.scope);
       } else {
@@ -424,9 +469,10 @@ export function useAppInfoSecureBackupFlow(params: {
         Alert.alert("Fehler beim gesicherten Backup", getErrorMessage(error, "Backup fehlgeschlagen"));
       }
     } finally {
+      secureBackupInProgress = false;
       setSecureBackupBusy(false);
     }
-  }, [secureBackupRequest, secureBackupBusy, runSecureBackupExport, runSecureBackupImport]);
+  }, [secureBackupRequest, recoverInterruptedImport, runSecureBackupExport, runSecureBackupImport]);
 
   return {
     secureBackupRequest,

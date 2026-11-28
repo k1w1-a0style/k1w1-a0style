@@ -54,7 +54,10 @@ export function useAppInfoScreen() {
     [projectData?.files, projectData?.name, projectData?.slug, projectData?.packageName],
   );
   const { config, setConfig, applyImportedConfig, assertImportedConfigAllowed } = useAI();
-  const { activeRepo, activeBranch, recentRepos, addRecentRepo, clearRecentRepos } = useGitHub();
+  const { activeRepo, activeBranch, recentRepos, replaceRecentRepos } = useGitHub();
+
+  const setImportedLinkedRepo = useCallback((repo: string | null, branch: string | null, expectedProjectId?: string, skipIfProjectChanged?: boolean) =>
+    setLinkedRepo(repo, branch, { durable: true, expectedProjectId, skipIfProjectChanged }), [setLinkedRepo]);
 
   const { appName, setAppName, packageName, setPackageNameState, iconPreview, setIconPreview } = useAppMetadataState(projectData?.name, projectFiles);
 
@@ -69,15 +72,15 @@ export function useAppInfoScreen() {
     handleImportSecureBackup,
   } = useAppInfoSecureBackupFlow({
     config,
+    projectId: projectData?.id,
     applyImportedConfig,
     assertImportedConfigAllowed,
     github: {
       activeRepo,
       activeBranch,
       recentRepos,
-      addRecentRepo,
-      clearRecentRepos,
-      setLinkedRepo,
+      replaceRecentRepos,
+      setLinkedRepo: setImportedLinkedRepo,
     },
   });
 
