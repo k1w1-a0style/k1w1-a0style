@@ -917,7 +917,7 @@ jobs:
       - name: Update Build Status - Failed or Cancelled
         if: (failure() || cancelled()) && env.has_job_id == 'true' && (env.APPROVED_SHA == '' || steps.claim_build_job.outcome == 'success')
         env:
-          JOB_OUTCOME: ${{ cancelled() && 'cancelled' || 'error' }}
+          JOB_OUTCOME: ${{ job.status == 'cancelled' && 'cancelled' || 'error' }}
         shell: bash
         run: |
           set -euo pipefail

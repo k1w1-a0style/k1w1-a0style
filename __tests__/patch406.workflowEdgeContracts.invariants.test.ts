@@ -23,7 +23,7 @@ describe('patch406 workflow-edge contracts', () => {
     expect(wf).toContain('/functions/v1/android-keystore-export');
     expect(wf).toContain('status:"building"');
     expect(wf).toContain('status:"completed"');
-    expect(wf).toContain("cancelled() && 'cancelled' || 'error'");
+    expect(wf).toContain("job.status == 'cancelled' && 'cancelled' || 'error'");
     expect(wf).toContain("status:process.env.JOB_OUTCOME");
     expect(wf).toContain('source_commit_sha');
   });
