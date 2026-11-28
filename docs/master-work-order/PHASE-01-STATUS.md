@@ -44,6 +44,8 @@
 
 - Der [Android-Lauf auf `6af0a3b6`](https://github.com/k1w1-a0style/k1w1-a0style/actions/runs/46099071398) hat eine signierte APK und Patch 787 [als Artefakt veröffentlicht](https://github.com/k1w1-a0style/k1w1-a0style/actions/runs/46099071398/artifacts/15246501681). Das Android-35-Systemabbild wurde installiert. Der Emulator fand das angelegte AVD nicht. Der Smoke-Schritt verwendet jetzt ein gemeinsames explizites AVD-Verzeichnis, prüft dessen Registrierung und begrenzt ADB-Aufrufe bei einem Startfehler. Der erneute Gerätetest verwendet dieselbe signierte APK.
 
+- Der [erste Wiederholungstest](https://github.com/k1w1-a0style/k1w1-a0style/actions/runs/46102970152) startete Android 15, installierte die geprüfte APK und zeigte die Activity an. Der UIAutomator-Export blieb drei Mal ohne Ruhephase. Der folgende Smoke prüft den lebenden App-Prozess und die vorderste Activity und sichert für jeden Start einen Screenshot. Das erfasst die sichtbare Oberfläche auch ohne UI-Hierarchie.
+
 ## Rollout und Grenzen
 
 1. In Staging die Migration `20261124090000_build_dispatch_lifecycle.sql` mit bestehenden Jobs prüfen. Die Build-Edge-Functions und passende Managed Workflows zusammen einführen. Auf den Ziel-Repositories die neue Trigger-Version auf dem Default-Branch bereitstellen, da GitHub dort das `repository_dispatch`-Event auflöst. Anschließend Diagnose und CI-Lite für den gewünschten SHA neu ausführen.

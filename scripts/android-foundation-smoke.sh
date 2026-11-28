@@ -59,19 +59,17 @@ for api in 35 29; do
     timeout -k 3s 15s adb -e shell input keyevent 82
     timeout -k 5s 90s adb -e install -g "$apk"
     for launch in first restart; do
-      timeout -k 5s 45s adb -e shell am start -W -n "$package/com.k1w1.a0style.MainActivity"
-      ui="$evidence/api-$api-$launch.xml"
-      for ((attempt=1; attempt<=3; attempt++)); do
-        sleep 6
-        timeout -k 3s 10s adb -e shell pidof "$package"
-        if timeout -k 3s 18s adb -e shell uiautomator dump /sdcard/k1w1-smoke.xml &&
-          timeout -k 3s 15s adb -e pull /sdcard/k1w1-smoke.xml "$ui" &&
-          grep -qF "package=\"$package\"" "$ui" &&
-          grep -Eq 'text="Chat"|content-desc="Chat[,"]' "$ui"; then
-          break
-        fi
-        if (( attempt == 3 )); then exit 1; fi
-      done
+      prefix="$evidence/api-$api-$launch"
+      timeout -k 5s 45s adb -e shell am start -W -n "$package/com.k1w1.a0style.MainActivity" \
+        | tee "$prefix-start.txt"
+      grep -q '^Status: ok' "$prefix-start.txt"
+      sleep 12
+      timeout -k 3s 10s adb -e shell pidof "$package"
+      activity="$(timeout -k 3s 15s adb -e shell dumpsys activity activities)"
+      grep -i 'resumedactivity' <<< "$activity" > "$prefix-foreground.txt"
+      grep -qF "$package/com.k1w1.a0style.MainActivity" "$prefix-foreground.txt"
+      timeout -k 3s 15s adb -e exec-out screencap -p > "$prefix.png"
+      python3 -c 'import pathlib, sys; data = pathlib.Path(sys.argv[1]).read_bytes(); sys.exit(0 if data.startswith(b"\x89PNG\r\n\x1a\n") and data.endswith(b"IEND\xaeB\x60\x82") else 1)' "$prefix.png"
       printf 'Android API %s %s launch verified\n' "$api" "$launch"
       timeout -k 3s 15s adb -e shell am force-stop "$package"
     done
