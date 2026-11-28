@@ -18,7 +18,7 @@
 | E Backend | Lokal geprüft | Scoped-Admin- und Operator-Pfade, Job-Ownership, Repository-Allowlist, Preview-Tokens mit Hash und Ablauf sowie autorisierte Rate-Limits. |
 | F Archive / Backup | Lokal geprüft | Konsistenter ZIP-Import und Export, Lesefehler-Schutz, Journal und globale Wiederherstellung auch nach Projektwechsel. |
 | G Materialisierung | Lokal geprüft | Statische Änderungen nur bei expliziter Aktion. Dynamische Expo-Konfiguration und die absichtlich gelöschten Dateien bleiben beim Laden erhalten. |
-| Abschluss | Externe Abnahme offen | Actions, installierbarer Android-Build, API 29/35, native Dateivorgänge und Staging. |
+| Abschluss | Code-CI und native Smoke-Tests bestanden | Start und Neustart auf API 29 und 35. Auf API 29 zusätzlich ZIP-Import und -Export, persistierte Dateibearbeitung, Umbenennen und Löschen sowie verschlüsselter Backup-Export. |
 
 ## Erstes Arbeitspaket
 
@@ -46,11 +46,18 @@
 
 - Der [erste Wiederholungstest](https://github.com/k1w1-a0style/k1w1-a0style/actions/runs/46102970152) startete Android 15, installierte die geprüfte APK und zeigte die Activity an. Der UIAutomator-Export blieb drei Mal ohne Ruhephase. Der folgende Smoke prüft den lebenden App-Prozess und die vorderste Activity und sichert für jeden Start einen Screenshot. Das erfasst die sichtbare Oberfläche auch ohne UI-Hierarchie.
 
+- Die [Code-CI für `4496d90b`](https://github.com/k1w1-a0style/k1w1-a0style/actions/runs/46103319185) meldete 493 Suites, 2.289 Tests und 3 Snapshots erfolgreich. Der [abschließende Android-Starttest](https://github.com/k1w1-a0style/k1w1-a0style/actions/runs/46103341665) bestätigte Installation, Erststart und Neustart auf Android 15 (API 35) und Android 10 (API 29). Beide Logcat-Dateien enthalten keine `FATAL EXCEPTION`. Die gesichteten Screenshots zeigen die Chat-Oberfläche. Der Wiederholungstest verwendet die signierte APK aus `6af0a3b6` und prüft, dass sich seither ausschließlich CI, das Smoke-Skript und dieser Bericht geändert haben. Der [Nachweis](https://github.com/k1w1-a0style/k1w1-a0style/actions/runs/46103341665/artifacts/15246835327) enthält Screenshots und Logcat.
+
+- SHA-256 der signierten Test-APK `c2896d48756d53e5a28fc8abdcd8cf5054827e01371fff5de5c956deb853145c`. Signatur, APK-Datei und Commit-Zuordnung wurden geprüft. Die App-ID `com.k1w1.a0style.phase1test` erlaubt die Installation neben der regulären App. Die [Test-APK](https://github.com/k1w1-a0style/k1w1-a0style/actions/runs/46099071398/artifacts/15246501681) ist im Build-Artefakt enthalten.
+
+- [Native Projektprüfung auf Android 10](https://github.com/k1w1-a0style/k1w1-a0style/actions/runs/46135664070) mit derselben APK. Der Dateiauswahldialog importierte ein ZIP mit zwei Testdateien. Nach Umbenennen und Löschen bestätigten separate Prozessneustarts den geladenen Dateibestand. Der ZIP-Export erzeugte eine Datei und öffnete den Android-Teildialog. [Screenshots, UI-Hierarchien und Logcat](https://github.com/k1w1-a0style/k1w1-a0style/actions/runs/46135664070/artifacts/15259617065).
+- Die [erweiterte native Prüfung](https://github.com/k1w1-a0style/k1w1-a0style/actions/runs/46136060901) bestätigte die Ablehnung eines ungültigen ZIPs bei unverändertem Projekt. Ihr [gezielter Folgelauf](https://github.com/k1w1-a0style/k1w1-a0style/actions/runs/46136629247) verifizierte auf API 29 den gespeicherten Markdown-Text nach Prozessneustart, die Ablehnung einer zu kurzen Backup-Passphrase und den verschlüsselten Export der Config-/Secrets-Testdaten über den Android-Teildialog. [Screenshots, UI-Hierarchien und Logcat](https://github.com/k1w1-a0style/k1w1-a0style/actions/runs/46136629247/artifacts/15259864383).
+
 ## Rollout und Grenzen
 
 1. In Staging die Migration `20261124090000_build_dispatch_lifecycle.sql` mit bestehenden Jobs prüfen. Die Build-Edge-Functions und passende Managed Workflows zusammen einführen. Auf den Ziel-Repositories die neue Trigger-Version auf dem Default-Branch bereitstellen, da GitHub dort das `repository_dispatch`-Event auflöst. Anschließend Diagnose und CI-Lite für den gewünschten SHA neu ausführen.
 2. `preview_page` vor `save_preview` ausrollen. Bestehende v1-Links laufen regulär ab. Die produktive Datenbank, Edge Functions und Secrets wurden in diesem Auftrag nicht verändert.
-3. Der Android-Testbuild hat eine eigene Paket-ID und verwendet den eingebetteten JavaScript-Bundle. Die CI prüft Start und Neustart mit demselben APK auf API 35 und API 29. Speicher, ZIP und Backup mit erzwungenem Prozessabbruch bleiben als native Abnahme offen, bis sie am Gerät nachgewiesen sind.
+3. Der Android-Testbuild hat eine eigene Paket-ID und nutzt das eingebettete JavaScript-Bundle. Automatisierte Code-Tests decken Speicherabbrüche und Backup-Rollback ab. Der native Backup-Import und Abbruch während einer laufenden Speicherung oder Wiederherstellung bleiben offen. GitHub-Schreiboperationen und der Build-Dispatch wurden automatisiert geprüft. Für die Live-Abnahme fehlen isoliertes Repository und Staging-Zugangsdaten.
 4. Mirror bleibt bei gefilterten, nicht unterstützten oder unvollständigen Remote-Dateien gesperrt. Statische App-JSON-Dateien übernehmen nur ausdrücklich angeforderte Metadatenänderungen. Dynamische Konfigurationen sind von Hand zu bearbeiten.
 
 ## Phase 2 – priorisierte Übergabe

@@ -28,6 +28,8 @@ for api in 35 29; do
     emulator -avd "$name" -no-window -no-audio -no-boot-anim \
       -no-snapshot -gpu swiftshader_indirect > "$log" 2>&1 &
     emulator_pid=$!
+    # The EXIT trap calls this handler inside the emulator subshell.
+    # shellcheck disable=SC2329
     stop_emulator() {
       local status=$?
       trap - EXIT
@@ -36,6 +38,8 @@ for api in 35 29; do
         timeout -k 3s 10s adb -e emu kill || true
       fi
       kill "$emulator_pid" 2>/dev/null || true
+      # The inner shell reads the emulator PID from its own positional argument.
+      # shellcheck disable=SC2016
       if ! timeout -k 3s 10s bash -c 'while kill -0 "$1" 2>/dev/null; do sleep 1; done' _ "$emulator_pid"; then
         kill -KILL "$emulator_pid" 2>/dev/null || true
       fi
