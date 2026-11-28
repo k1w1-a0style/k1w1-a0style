@@ -45,7 +45,7 @@ describe("useAppInfoSecureBackupFlow behavior", () => {
   });
 
   function renderFlow(applyImportedConfig = jest.fn(), activeRepo: string | null = null, setLinkedRepo = jest.fn()) {
-    return renderHook(({ projectId }) =>
+    return renderHook(({ projectId }: { projectId: string }) =>
       useAppInfoSecureBackupFlow({
         config: baseConfig,
         projectId,
