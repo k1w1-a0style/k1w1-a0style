@@ -1,4 +1,3 @@
-<stdin>:14: SyntaxWarning: invalid escape sequence '\.'
 name: Isolated Supabase phase 2 acceptance
 
 on:
