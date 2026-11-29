@@ -97,7 +97,7 @@ export const handleMetaCommand = (
   // Command: Zeige Datei <pfad>  (liefert Volltext, damit die KI „lesen vor schreiben“ kann)
   // Beispiele:
   // - "zeige datei screens/ChatScreen.tsx"
-  // - "cat utils/chatJsonUtils.ts"
+  // - "cat lib/normalizer.ts"
   const showMatch = normalizedInput.match(/^(?:zeige\s+datei|cat)\s+(.+)$/);
   if (showMatch?.[1]) {
     const rawPath = showMatch[1].trim().replace(/^['"`]+|['"`]+$/g, '');
