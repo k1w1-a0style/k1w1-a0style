@@ -125,8 +125,19 @@ def file_lifecycle():
     tap("Löschen")
     require("Löschen bestätigen")
     tap_dialog_action("Löschen")
-    if not wanted(RENAMED).wait_gone(timeout=18):
-        raise RuntimeError("Deleted file is still visible")
+    deadline = time.monotonic() + 18
+    stable_since = None
+    while time.monotonic() < deadline:
+        if wanted("a0phase1-keep.md").exists and not wanted(RENAMED).exists:
+            stable_since = stable_since or time.monotonic()
+            if time.monotonic() - stable_since >= 0.8:
+                break
+        else:
+            stable_since = None
+        time.sleep(0.2)
+    else:
+        raise RuntimeError("File list did not settle after delete")
+    capture("04-delete-before-restart")
     relaunch()
     tab("Code")
     require("a0phase1-keep.md")
@@ -137,6 +148,7 @@ def file_lifecycle():
     print("PASS: native rename and delete persisted across two process restarts", flush=True)
 
 def export_zip():
+    relaunch()
     tab("Chat")
     d(description="Projekt-Menü").click()
     tap("Projekt als ZIP speichern")
@@ -317,13 +329,16 @@ def backup_import():
 d = u2.connect()
 d.settings["wait_timeout"] = 8
 d.jsonrpc.setConfigurator({"waitForIdleTimeout": 0, "waitForSelectorTimeout": 0})
-scenarios = (import_zip, file_lifecycle, export_zip, edit_and_reopen,
-             corrupt_zip_preserves_project, backup_export, backup_import)
 relaunch()
-for scenario in scenarios:
+import_zip()
+failures = []
+for scenario in (file_lifecycle, export_zip, edit_and_reopen,
+                 corrupt_zip_preserves_project, backup_export, backup_import):
     try:
         scenario()
     except Exception:
         traceback.print_exc()
+        failures.append(scenario.__name__)
         capture("failure-" + scenario.__name__)
-        raise
+if failures:
+    raise RuntimeError("Native scenarios requiring follow-up: " + ", ".join(failures))

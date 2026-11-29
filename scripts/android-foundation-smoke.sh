@@ -12,7 +12,8 @@ mkdir -p "$ANDROID_AVD_HOME" "$evidence"
 test -r "$apk"
 sudo chmod a+rw /dev/kvm
 
-for api in 35 29; do
+read -r -a test_apis <<< "${ANDROID_SMOKE_APIS:-35 29}"
+for api in "${test_apis[@]}"; do
   (
     name="foundation$api"
     image="system-images;android-$api;google_apis;x86_64"
