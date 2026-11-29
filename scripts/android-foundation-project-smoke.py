@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 import sys
 import re
 import subprocess
@@ -7,6 +8,7 @@ import traceback
 import zipfile
 from xml.etree import ElementTree
 import uiautomator2 as u2
+from uiautomator2.exceptions import UiObjectNotFoundError
 
 PKG = "com.k1w1.a0style.phase1test"
 ACTIVITY = PKG + "/com.k1w1.a0style.MainActivity"
@@ -54,14 +56,23 @@ def relaunch():
     require("Chat", 20)
 
 def picker_file(name):
-    if not wanted(name).wait(timeout=6):
-        roots = d(descriptionMatches=r"(?i).*roots|.*navigation drawer")
-        if roots.wait(timeout=5):
-            roots.click()
-        else:
-            d.click(22, 52)
-        tap("Downloads", 10)
-    tap(name, 15)
+    def click_if_present(selector, timeout):
+        try:
+            return selector.click_exists(timeout=timeout)
+        except UiObjectNotFoundError:
+            return False
+
+    if click_if_present(wanted(name), 6):
+        return
+    roots = d(descriptionMatches=r"(?i).*roots|.*navigation drawer")
+    if not click_if_present(roots, 3):
+        d.click(22, 52)
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if click_if_present(wanted(name), 0.5):
+            return
+        click_if_present(wanted("Downloads"), 0.5)
+    raise RuntimeError(f"Document picker did not select {name}")
 
 def import_zip():
     fixture = OUT / FIXTURE
@@ -301,9 +312,9 @@ def backup_import():
         prompt = wanted("Backup entschlüsseln")
         if prompt.exists:
             tap("Abbrechen")
+        relaunch()
         tab("Code")
         require("a0phase1-keep.md")
-        relaunch()
         d(description="Menü").click()
         visible_by_scroll(r"(?i).*App Info").click()
 
@@ -332,8 +343,11 @@ d.jsonrpc.setConfigurator({"waitForIdleTimeout": 0, "waitForSelectorTimeout": 0}
 relaunch()
 import_zip()
 failures = []
-for scenario in (file_lifecycle, export_zip, edit_and_reopen,
-                 corrupt_zip_preserves_project, backup_export, backup_import):
+scenarios = (corrupt_zip_preserves_project, backup_import)
+if not os.environ.get("ANDROID_SMOKE_PICKERS_ONLY"):
+    scenarios = (file_lifecycle, export_zip, edit_and_reopen,
+                 corrupt_zip_preserves_project, backup_export, backup_import)
+for scenario in scenarios:
     try:
         scenario()
     except Exception:

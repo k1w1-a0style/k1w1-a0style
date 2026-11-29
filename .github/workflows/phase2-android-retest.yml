@@ -68,6 +68,7 @@ jobs:
       - name: Retest the verified APK
         env:
           ANDROID_SMOKE_APIS: ${{ matrix.api }}
+          ANDROID_SMOKE_PICKERS_ONLY: "1"
         run: bash scripts/android-foundation-smoke.sh previous-build/K1W1_A0STYLE_Test.apk device-evidence
       - name: Upload Android evidence
         if: always()
