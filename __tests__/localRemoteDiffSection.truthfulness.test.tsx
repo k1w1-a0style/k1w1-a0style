@@ -450,9 +450,9 @@ describe("LocalRemoteDiffSection truthfulness", () => {
     expect(screen.queryByText("Lokale Dateien wurden geändert. Vergleich neu laden.")).toBeNull();
   });
 
-  it("does not render remote-only as a lower-bound count when local files are sliced", async () => {
+  it("does not classify files beyond the comparison limit as remote-only", async () => {
     mockGetRepoFileText.mockImplementation(({ path }: { path: string }) => Promise.resolve(`local ${path}`));
-    mockListRepoBlobPaths.mockResolvedValue(["file-60.ts"]);
+    mockListRepoBlobPaths.mockResolvedValue(["file-60.ts", "remote-only.ts"]);
 
     const projectFiles = Array.from({ length: 61 }, (_, index) => ({
       path: `file-${index}.ts`,
@@ -463,7 +463,8 @@ describe("LocalRemoteDiffSection truthfulness", () => {
     fireEvent.press(screen.getByTestId("local-remote-diff-refresh"));
 
     await waitFor(() => {
-      expect(screen.getByText("file-60.ts")).toBeTruthy();
+      expect(screen.getByText("remote-only.ts")).toBeTruthy();
+      expect(screen.queryByText("file-60.ts")).toBeNull();
     });
 
     expect(

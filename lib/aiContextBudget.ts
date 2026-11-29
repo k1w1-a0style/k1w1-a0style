@@ -85,32 +85,6 @@ function prioritizeFiles(files: ProjectFile[], userFocus: string): ProjectFile[]
     .map(({ file }) => file);
 }
 
-function tokenCostForFiles(files: ProjectFile[], provider?: string | null): number {
-  return estimateTokensForArray(files.map((file) => `${file.path}\n${file.content}`), provider ?? undefined);
-}
-
-function tokenCostForHistory(history: PromptLikeMessage[], provider?: string | null): number {
-  return estimateTokensForArray(history.map((msg) => `${msg.role}\n${msg.content}`), provider ?? undefined);
-}
-
-function totalPromptTokens(params: {
-  history: PromptLikeMessage[];
-  projectFiles: ProjectFile[];
-  userContent: string;
-  provider?: string | null;
-  reserve: number;
-  extraTexts?: string[];
-}): number {
-  const { history, projectFiles, userContent, provider, reserve, extraTexts = [] } = params;
-  return (
-    reserve +
-    estimateTokens(userContent, provider ?? undefined) +
-    estimateTokensForArray(extraTexts, provider ?? undefined) +
-    tokenCostForHistory(history, provider) +
-    tokenCostForFiles(projectFiles, provider)
-  );
-}
-
 function sanitizeHistory(history: PromptLikeMessage[]): PromptLikeMessage[] {
   return history.map((message) => ({
     role: message.role,
@@ -146,42 +120,33 @@ export function trimPromptContextToBudget(params: {
   const reserve = MODE_RESERVE[mode];
   const prioritizedFiles = prioritizeFiles(projectFiles, userContent).slice(0, MAX_FILES_PER_MODE[mode]);
 
-  const resultHistory = sanitizeHistory(history);
+  const sanitizedHistory = sanitizeHistory(history);
   let resultFiles = sanitizeFiles(prioritizedFiles, FILE_CHAR_STEPS[0]);
+  const historyCosts = sanitizedHistory.map((message) => estimateTokens(`${message.role}\n${message.content}`, provider));
+  const fileCosts = resultFiles.map((file) => estimateTokens(`${file.path}\n${file.content}`, provider));
+  const fixedCost =
+    reserve + estimateTokens(userContent, provider) + estimateTokensForArray(extraTexts, provider);
+  const sumCosts = (costs: number[]) => costs.reduce((total, cost) => total + cost, 0);
+  let historyCost = sumCosts(historyCosts);
+  let fileCost = sumCosts(fileCosts);
 
   let droppedHistoryCount = 0;
   let droppedFileCount = Math.max(0, projectFiles.length - prioritizedFiles.length);
   let trimmedFileCount = 0;
 
-  while (
-    resultHistory.length > 0 &&
-    totalPromptTokens({
-      history: resultHistory,
-      projectFiles: resultFiles,
-      userContent,
-      provider,
-      reserve,
-      extraTexts,
-    }) > limit
-  ) {
-    resultHistory.shift();
+  while (droppedHistoryCount < historyCosts.length && fixedCost + historyCost + fileCost > limit) {
+    historyCost -= historyCosts[droppedHistoryCount];
     droppedHistoryCount += 1;
   }
+  const resultHistory = sanitizedHistory.slice(droppedHistoryCount);
 
-  while (
-    resultFiles.length > 1 &&
-    totalPromptTokens({
-      history: resultHistory,
-      projectFiles: resultFiles,
-      userContent,
-      provider,
-      reserve,
-      extraTexts,
-    }) > limit
-  ) {
-    resultFiles.pop();
+  let keptFiles = fileCosts.length;
+  while (keptFiles > 1 && fixedCost + historyCost + fileCost > limit) {
+    keptFiles -= 1;
+    fileCost -= fileCosts[keptFiles];
     droppedFileCount += 1;
   }
+  resultFiles = resultFiles.slice(0, keptFiles);
 
   for (const charLimit of FILE_CHAR_STEPS.slice(1)) {
     const nextFiles = resultFiles.map((file) => {
@@ -193,20 +158,9 @@ export function trimPromptContextToBudget(params: {
     resultFiles = nextFiles;
     if (changedCount > 0) {
       trimmedFileCount = Math.max(trimmedFileCount, changedCount);
+      fileCost = estimateTokensForArray(resultFiles.map((file) => `${file.path}\n${file.content}`), provider);
     }
-
-    if (
-      totalPromptTokens({
-        history: resultHistory,
-        projectFiles: resultFiles,
-        userContent,
-        provider,
-        reserve,
-        extraTexts,
-      }) <= limit
-    ) {
-      break;
-    }
+    if (fixedCost + historyCost + fileCost <= limit) break;
   }
 
   const noteParts: string[] = [];

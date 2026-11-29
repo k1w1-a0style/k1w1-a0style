@@ -62,7 +62,7 @@ function buildProjectSnapshot(files: ProjectFile[], userFocus = ''): string {
     .slice(0, MAX_FILES)
     .map(({ f, score }) => {
       const path = f.path;
-      const content = sanitizeFileContentForPrompt(f.path, String(f.content ?? ''));
+      const content = f.content; // The budgeted snapshot has already been sanitized.
       const lines = content.split('\n').slice(0, MAX_LINES_PER_FILE);
       const relevanceHint = score > 0 ? ` (relevance=${score})` : '';
       return `# ${path}${relevanceHint}\n${lines.join('\n')}`;

@@ -37,6 +37,9 @@ export function stripBase64Prefix(s: string): string {
 }
 
 export function getUtf8ByteSize(value: string): number {
+  // Encrypted storage generations are ASCII. Counting them needs no encoded copy.
+  if (!/[^\x00-\x7f]/.test(value)) return value.length;
+
   if (typeof TextEncoder !== "undefined") {
     return new TextEncoder().encode(value).length;
   }

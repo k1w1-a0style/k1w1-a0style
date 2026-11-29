@@ -155,33 +155,32 @@ export function useLocalRemoteDiffModel(params: Params) {
     }
 
     const results: DiffItem[] = [];
-    const localPaths = new Set<string>();
-    for (const f of slice) {
+    const localPaths = new Set(local.map((file) => normalizeRepoPath(file.path.trim())));
+    // Bound in-flight content requests and keep rows in local project order.
+    const batchSize = 4;
+    for (let offset = 0; offset < slice.length; offset += batchSize) {
       if (myGen !== genRef.current) return;
-
-      const rawPath = String(f.path || "").trim();
-      if (!rawPath) continue;
-      const path = normalizeRepoPath(rawPath);
-      localPaths.add(path);
-
-      if (path.startsWith(".github/workflows/") && !MANAGED_WORKFLOWS.has(path)) {
-        results.push({ path, status: "skipped", detail: "unmanaged workflow" });
-        continue;
-      }
-
-      try {
-        const remote = await getRepoFileText({ owner: parsed.owner, repo: parsed.repo, path, ref: branch });
-        const same = remote === String(f.content ?? "");
-        results.push({ path, status: same ? "same" : "modified" });
-      } catch (e: unknown) {
-        const msg = getErrorMessage(e, "");
-        if (msg.includes("404") || msg.toLowerCase().includes("not found")) {
-          results.push({ path, status: "localOnly" });
-        } else {
-          results.push({ path, status: "error", detail: msg.slice(0, 140) });
+      const batch = await Promise.all(slice.slice(offset, offset + batchSize).map(async (file): Promise<DiffItem | null> => {
+        const path = normalizeRepoPath(file.path.trim());
+        if (!path) return null;
+        if (path.startsWith(".github/workflows/") && !MANAGED_WORKFLOWS.has(path)) {
+          return { path, status: "skipped", detail: "unmanaged workflow" };
         }
-      }
+
+        try {
+          const remote = await getRepoFileText({ owner: parsed.owner, repo: parsed.repo, path, ref: branch });
+          return { path, status: remote === file.content ? "same" : "modified" };
+        } catch (error: unknown) {
+          const message = getErrorMessage(error, "");
+          if (message.includes("404") || message.toLowerCase().includes("not found")) {
+            return { path, status: "localOnly" };
+          }
+          return { path, status: "error", detail: message.slice(0, 140) };
+        }
+      }));
+      for (const item of batch) if (item) results.push(item);
     }
+    if (myGen !== genRef.current) return;
 
     try {
       const remotePaths = await listRepoBlobPaths({ owner: parsed.owner, repo: parsed.repo, ref: branch });
@@ -193,12 +192,12 @@ export function useLocalRemoteDiffModel(params: Params) {
         if (myGen !== genRef.current) return;
         if (rp.startsWith(".github/workflows/") && !MANAGED_WORKFLOWS.has(rp)) continue;
         if (!localPaths.has(rp)) {
-          results.push({ path: rp, status: "remoteOnly" });
           added++;
-          if (added >= MAX_REMOTE_ONLY) break;
+          if (added > MAX_REMOTE_ONLY) break;
+          results.push({ path: rp, status: "remoteOnly" });
         }
       }
-      const remoteOnlyListIsTruncated = remoteSet.size > localPaths.size && added >= MAX_REMOTE_ONLY;
+      const remoteOnlyListIsTruncated = added > MAX_REMOTE_ONLY;
       if (remoteOnlyListIsTruncated) {
         commitIfMounted(() => {
           setNote((prev) =>
@@ -209,11 +208,17 @@ export function useLocalRemoteDiffModel(params: Params) {
             return "Vergleich ist teilweise: Remote-only Liste wurde gekürzt.";
           });
           setCountsAreLowerBounds(true);
-          setRemoteOnlyCountIsLowerBound(!localSliceIsTruncated);
+          setRemoteOnlyCountIsLowerBound(true);
         });
       }
     } catch {
-      // ignore; remote-only may be unavailable on some tokens or rate-limits
+      if (myGen !== genRef.current) return;
+      commitIfMounted(() => {
+        const reason = "Remote-only-Dateien konnten nicht vollständig geprüft werden.";
+        setPartialReason((previous) => previous ? `${previous} ${reason}` : reason);
+        setCountsAreLowerBounds(true);
+        setRemoteOnlyCountIsLowerBound(true);
+      });
     }
 
     if (myGen !== genRef.current) return;
@@ -250,21 +255,17 @@ export function useLocalRemoteDiffModel(params: Params) {
     if (lastLocalFingerprintRef.current === localFingerprint) return;
     lastLocalFingerprintRef.current = localFingerprint;
 
-    if (!loadedTruthKeyRef.current || loadedTruthKeyRef.current === truthKey) return;
+    if (loadedTruthKeyRef.current === truthKey) return;
 
     invalidateStaleTruth("Lokale Dateien wurden geändert. Vergleich neu laden.");
   }, [contextKey, invalidateAsyncState, invalidateStaleTruth, localFingerprint, resetContextState, truthKey]);
 
   const summary = useMemo<DiffSummary>(() => {
-    const c = (s: DiffItem["status"]) => items.filter((i) => i.status === s).length;
+    const counts = { same: 0, modified: 0, localOnly: 0, remoteOnly: 0, skipped: 0, error: 0 };
+    for (const item of items) counts[item.status] += 1;
     const isPartial = !!partialReason;
     return {
-      same: c("same"),
-      modified: c("modified"),
-      localOnly: c("localOnly"),
-      remoteOnly: c("remoteOnly"),
-      skipped: c("skipped"),
-      error: c("error"),
+      ...counts,
       total: items.length,
       isPartial,
       countsAreLowerBounds: isPartial && countsAreLowerBounds,

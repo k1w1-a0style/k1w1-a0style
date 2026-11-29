@@ -82,7 +82,7 @@ export const saveProjectToStorage = (project: ProjectData, options?: { replace?:
       });
       if (previous?.payload != null && !options?.recover) {
         const { projectString } = await deserializeProjectStoragePayload(previous.payload);
-        const active = decodeProject(projectString);
+        const active = parseProject(projectString);
         if (!options?.replace && active.id && project.id && active.id !== project.id) {
           throw new Error("Das zu speichernde Projekt ist nicht mehr aktiv.");
         }
@@ -100,7 +100,7 @@ export const saveProjectToStorage = (project: ProjectData, options?: { replace?:
     }
   });
 
-function decodeProject(projectString: string): ProjectData & { messages?: ChatMessage[] } {
+function parseProject(projectString: string): ProjectData & { messages?: ChatMessage[] } {
   const project = JSON.parse(projectString);
   if (
     !project || typeof project !== "object" || Array.isArray(project) ||
@@ -114,6 +114,11 @@ function decodeProject(projectString: string): ProjectData & { messages?: ChatMe
   }
 
   project.files ??= [];
+  return project;
+}
+
+function decodeProject(projectString: string) {
+  const project = parseProject(projectString);
   project.chatHistory = ensureChatHistoryHasIds(project.chatHistory ?? project.messages ?? []);
   return project;
 }
