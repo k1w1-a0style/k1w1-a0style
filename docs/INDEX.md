@@ -1,6 +1,6 @@
 # Dokumentations-Index
 
-Stand: **2026-11-24 (Patch 787, Foundation Repair)**
+Stand: **2026-11-29 (Patch 788, Deep Cleanup & Optimization)**
 
 Dieser Index ist der **aktive Einstieg**. Er priorisiert Navigation statt Volltext-Wiederholung.
 

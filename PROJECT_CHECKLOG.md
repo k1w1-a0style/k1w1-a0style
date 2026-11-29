@@ -1,9 +1,11 @@
 # PROJECT_CHECKLOG
 
-Stand: **2026-11-24 (Patch 787, Foundation Repair)**
+Stand: **2026-11-29 (Patch 788, Deep Cleanup & Optimization)**
 
 > Historie/Chronik: **append-only**. Aeltere Eintraege werden nicht umgeschrieben oder gekuerzt; aktuelle operative SoT liegt in README/INDEX/Review/TODO.
 
+
+- 2026-11-29: Patch 788: Codebereinigung, Performance und isolierte Integrationsprüfungen. Messwerte und Abnahmegrenzen stehen im [Phase-2-Status](docs/master-work-order/PHASE-02-STATUS.md).
 
 - 2026-11-24: Patch 787: Foundation Repair für Projektpersistenz, Dateimutationen, GitHub-Sync, Build, Preview und Backup. Verifikation im [Phase-1-Status](docs/master-work-order/PHASE-01-STATUS.md).
 

@@ -27,4 +27,6 @@ Für normale Repo-CI genügt `contents: read`. Die Auth-Prüfung benötigt nur `
 | `eas-link.yml` | Manueller Dispatch mit explizitem Ref. | Expo-Verknüpfung und optionaler Writeback, separat berechtigt. |
 | `release-build.yml` | Manueller Dispatch mit explizitem Ref und Profil. | EAS-Release-Build mit APK-Artefakt und eigenen Signaturvorgaben. |
 
+CI-Lite-Chain bleibt bewusst branch-basiert. Der nachgelagerte Lauf korreliert die Job-ID auf dem Zielbranch und protokolliert den ausgecheckten Commit getrennt.
+
 Die App bezieht die Managed Templates aus [shared/workflows](../../shared/workflows). [Build-Readiness](../../docs/06-build-readiness.md) dokumentiert Freigaben und Rollen. Den [Phase-1-Bericht](../../docs/master-work-order/PHASE-01-STATUS.md) und den [Phase-2-Status](../../docs/master-work-order/PHASE-02-STATUS.md) verwendet der Backend-Rollout als Ausgangspunkt.

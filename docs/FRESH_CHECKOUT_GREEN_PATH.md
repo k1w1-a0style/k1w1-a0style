@@ -1,6 +1,6 @@
 # Fresh Checkout Green Path
 
-Stand: **2026-11-24 (Patch 787, Foundation Repair)**
+Stand: **2026-11-29 (Patch 788, Deep Cleanup & Optimization)**
 
 Dieser Pfad ist bewusst **nur** fuer einen frischen lokalen Green-Run (ohne Historienballast).
 
@@ -12,7 +12,7 @@ Dieser Pfad ist bewusst **nur** fuer einen frischen lokalen Green-Run (ohne Hist
 
 ## Pflichtpfad bei frischem Checkout
 
-Für aktuelle Prüfergebnisse siehe den [Phase-1-Status](master-work-order/PHASE-01-STATUS.md).
+Für aktuelle Prüfergebnisse siehe den [Phase-2-Status](master-work-order/PHASE-02-STATUS.md).
 
 ```bash
 npm ci

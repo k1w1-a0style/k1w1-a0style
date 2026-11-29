@@ -1,6 +1,6 @@
 # Testing Guide
 
-Stand: **2026-11-24 (Patch 787, Foundation Repair)**
+Stand: **2026-11-29 (Patch 788, Deep Cleanup & Optimization)**
 <!-- Legacy marker for docs contract tooling: Stand: **2026-04-02 (Docs Konsolidierung)** -->
 
 Ziel: klare Trennung zwischen **Pflichtchecks** (lokaler Gate-Basispfad) und **optionalen Zusatzchecks**.

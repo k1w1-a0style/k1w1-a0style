@@ -1,6 +1,6 @@
 # TODO
 
-Stand: **2026-11-24 (Patch 787, Foundation Repair)**
+Stand: **2026-11-29 (Patch 788, Deep Cleanup & Optimization)**
 <!-- Legacy marker for docs contract tooling: Stand: **2026-04-02 (Docs Konsolidierung)** -->
 
 > Ehrliche Restpunkt-SoT: diese Datei fokussiert auf **offene** bzw. bewusst offene Punkte.
@@ -21,7 +21,7 @@ Die fruehere Aussage "keine offenen Repo-Muss-Punkte" war in dieser Pauschalform
 
 ## 2) Aktueller Kurzstatus (Repo-seitig)
 
-- Offene Abnahme und Integrationsrisiken der Reparatur stehen im [Phase-1-Status](master-work-order/PHASE-01-STATUS.md).
+- Offene Abnahme und Integrationsrisiken führt der [Phase-2-Status](master-work-order/PHASE-02-STATUS.md) weiter.
 - `release:ready` weist übersprungene Live-Prüfungen separat aus.
 
 ## 3) Bewusst offene Produkt-/Betriebsentscheidungen

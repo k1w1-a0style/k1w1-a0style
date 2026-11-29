@@ -1,6 +1,6 @@
 # Edge Functions Status
 
-Stand: **2026-11-24 (Patch 787, Foundation Repair)**
+Stand: **2026-11-29 (Patch 788, Deep Cleanup & Optimization)**
 
 Diese Seite beschreibt den aktiven Edge-Vertragsstand. Historische Patch-Erklaerungen bleiben in Checklog/Patchlog und werden hier nur referenziert, nicht voll dupliziert.
 
