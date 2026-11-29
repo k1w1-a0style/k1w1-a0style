@@ -2,6 +2,19 @@ begin;
 
 create extension if not exists "pgcrypto";
 
+-- PostgreSQL requires a drop before changing a function's return type.
+do $migration$
+begin
+  if exists (
+    select 1 from pg_proc
+    where oid = to_regprocedure('public.insert_diagnostic_upload(jsonb)')
+      and prorettype <> 'bigint'::regtype
+  ) then
+    drop function public.insert_diagnostic_upload(jsonb);
+  end if;
+end
+$migration$;
+
 create or replace function public.insert_diagnostic_upload(payload jsonb)
 returns bigint
 language plpgsql

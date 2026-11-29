@@ -56,6 +56,19 @@ end $$;
 -- diagnostics uploads RPC: jsonb payload version (idempotent via ON CONFLICT)
 -- expects table public.diagnostic_uploads with unique (device_id, client_request_id)
 -- ----------------------------
+-- PostgreSQL requires a drop before changing a function's return type.
+do $migration$
+begin
+  if exists (
+    select 1 from pg_proc
+    where oid = to_regprocedure('public.insert_diagnostic_upload(jsonb)')
+      and prorettype <> 'uuid'::regtype
+  ) then
+    drop function public.insert_diagnostic_upload(jsonb);
+  end if;
+end
+$migration$;
+
 create or replace function public.insert_diagnostic_upload(payload jsonb)
 returns uuid
 language plpgsql
@@ -122,7 +135,7 @@ end;
 $$;
 
 -- Lock down execution: only authenticated + service_role should call it (anon blocked)
-revoke execute on function public.insert_diagnostic_upload(jsonb) from anon;
-grant  execute on function public.insert_diagnostic_upload(jsonb) to authenticated;
+revoke execute on function public.insert_diagnostic_upload(jsonb) from public, anon;
+grant execute on function public.insert_diagnostic_upload(jsonb) to authenticated, service_role;
 
 commit;
