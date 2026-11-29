@@ -1,11 +1,14 @@
 import {
   buildArtifactFetchContextKey,
+  parseCiLiteArtifactJson,
+  resolveCiLiteArtifactRequest,
+  readCiLiteArtifactPayloadCandidate,
+} from "../components/CiLiteHeaderButton/hooks/useCiLiteWorkflowArtifactHelpers";
+import {
   getAutofixChainSkipReason,
   getCiLiteWorkflowErrorMessage,
   mergeWorkflowRunLookupDiagnosis,
-  parseCiLiteArtifactJson,
   resolveCiLiteWorkflowErrorFallback,
-  resolveCiLiteArtifactRequest,
   resolveCiLiteBusyState,
   isCiLiteRunContextActive,
   resolveCiLiteCompletionErrorText,
@@ -21,7 +24,6 @@ import {
   resolveCiLiteDispatchSelection,
   resolveCiLiteSyncStateError,
   resolveCiLiteMissingJwtMessage,
-  readCiLiteArtifactPayloadCandidate,
   resolveCiLiteMatchedRun,
 } from "../components/CiLiteHeaderButton/hooks/useCiLiteWorkflowHelpers";
 

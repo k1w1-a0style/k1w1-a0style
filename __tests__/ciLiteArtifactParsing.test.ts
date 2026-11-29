@@ -1,16 +1,32 @@
-import fs from "fs";
-import path from "path";
+import { parseCiLiteArtifactJson, readCiLiteArtifactPayloadCandidate } from "../components/CiLiteHeaderButton/hooks/useCiLiteWorkflowArtifactHelpers";
 import { normalizePreflightPatch } from "../components/ciLite/ciLiteUtils";
 
 describe("CI-Lite flow-near typing/parsing guards", () => {
-  it("keeps artifact JSON parsing wired via dedicated helper", () => {
-    const artifactFetchSrc = fs.readFileSync(path.join(process.cwd(), "components/CiLiteHeaderButton/hooks/useCiLiteArtifactFetch.ts"), "utf8");
-    const helperSrc = fs.readFileSync(path.join(process.cwd(), "components/CiLiteHeaderButton/hooks/useCiLiteWorkflowHelpers.ts"), "utf8");
-
-    expect(artifactFetchSrc).toContain("parseCiLiteArtifactJson");
-    expect(artifactFetchSrc).toContain("const artifactJson = parseCiLiteArtifactJson(jsonCandidate);");
-    expect(helperSrc).toContain("export const parseCiLiteArtifactJson = (payload: unknown)");
+  it("preserves the checked-out SHA separately from legacy dispatch SHA fields", () => {
+    const sourceCommit = "a".repeat(40);
+    const dispatchCommit = "b".repeat(40);
+    const text = JSON.stringify({
+      ok: true,
+      ref: "feature/example",
+      github_run_id: "42",
+      source_commit_sha: sourceCommit,
+      github_sha: dispatchCommit,
+      source_sha: dispatchCommit,
+    });
+    expect(parseCiLiteArtifactJson(readCiLiteArtifactPayloadCandidate({ text }))).toMatchObject({
+      ok: true,
+      ref: "feature/example",
+      github_run_id: 42,
+      source_commit_sha: sourceCommit,
+      github_sha: dispatchCommit,
+      source_sha: dispatchCommit,
+    });
   });
+
+  it.each([[[]], [{ ok: "false" }], [{ ok: true, github_run_id: "invalid" }], [{ ok: true, ref: [] }]])(
+    "fails closed on malformed workflow results",
+    (payload) => expect(() => parseCiLiteArtifactJson(payload)).toThrow("Artifact JSON missing or invalid"),
+  );
 
   it("still normalizes plain preflight patch JSON payloads", () => {
     const patch = normalizePreflightPatch({

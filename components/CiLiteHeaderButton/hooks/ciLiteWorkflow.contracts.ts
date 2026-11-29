@@ -1,3 +1,4 @@
+import type { CiLiteArtifactJson } from "./useCiLiteWorkflowArtifactHelpers";
 import type { PersistedCiLiteSnapshot } from "../../../lib/ciLitePersistence";
 import type { WorkflowRunLookupDiagnosis } from "./workflowRunMatching";
 
@@ -14,16 +15,10 @@ export type CiLiteOperatorAccess = {
   userJwt: string | null;
 };
 
-export type CiLiteArtifactResult = {
+export type CiLiteArtifactResult = CiLiteArtifactJson & {
   githubRepo: string;
   workflowId: string;
   runId: number;
-  ok: boolean;
-  eslint_exit?: number;
-  tsc_exit?: number;
-  source_commit_sha?: string;
-  source_sha?: string;
-  github_sha?: string;
 };
 
 export type CiLiteHydratedSnapshot = PersistedCiLiteSnapshot | null;

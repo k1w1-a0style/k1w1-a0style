@@ -2,7 +2,7 @@
 
 import { normalizePath } from "./validators";
 
-import type { ProjectFile, ProjectData } from "../shared/types/project";
+import type { ProjectFile } from "../shared/types/project";
 export type MaterializeOptions = {
   name?: string;
   slug?: string;
@@ -109,18 +109,7 @@ export function materializeProjectFiles(
   return out;
 }
 
-export function materializeProjectData(project: ProjectData): ProjectData {
-  const nextFiles = materializeProjectFiles(project.files, {
-    name: project.name,
-    slug: project.slug ?? project.name,
-    packageName: project.packageName,
-  });
-  return { ...project, slug: slugify(project.slug ?? project.name), files: nextFiles };
-}
-
-// ---------------- helpers ----------------
-
-export function slugify(input: string): string {
+function slugify(input: string): string {
   const s = String(input ?? "").trim().toLowerCase();
   const cleaned = s
     .replace(/[^a-z0-9\s-]/g, "")
@@ -131,7 +120,7 @@ export function slugify(input: string): string {
 }
 
 // Android package: com.company.app (lowercase, at least 2 segments)
-export function sanitizeAndroidPackage(input: string): string {
+function sanitizeAndroidPackage(input: string): string {
   const raw = String(input ?? "").trim();
   const lower = raw.toLowerCase();
   const safe = lower.replace(/[^a-z0-9._]/g, "");

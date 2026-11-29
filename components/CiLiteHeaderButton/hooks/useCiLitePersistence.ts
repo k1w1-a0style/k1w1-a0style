@@ -1,3 +1,4 @@
+import type { CiLiteArtifactResult } from "./ciLiteWorkflow.contracts";
 import { useEffect } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
@@ -73,13 +74,7 @@ type UseCiLitePersistenceSnapshotParams = {
   targetRef: string | null;
   branch: string;
   jobId: string | null;
-  artifactResult: {
-    eslint_exit?: number;
-    tsc_exit?: number;
-    source_commit_sha?: string;
-    source_sha?: string;
-    github_sha?: string;
-  } | null;
+  artifactResult: CiLiteArtifactResult | null;
 };
 
 export function useCiLitePersistenceSnapshot({
@@ -97,10 +92,13 @@ export function useCiLitePersistenceSnapshot({
     if (runId == null || workflowRun.id !== runId) return;
     if (!githubRepo || !targetRef || targetRef.trim() !== branch.trim()) return;
 
-    const sourceCommitSha = artifactResult?.source_commit_sha?.trim() ?? "";
+    if (!artifactResult || artifactResult.githubRepo !== githubRepo ||
+      artifactResult.workflowId !== workflowId || artifactResult.runId !== runId) return;
+    if (artifactResult.ref && artifactResult.ref !== targetRef.trim()) return;
+    const sourceCommitSha = artifactResult.source_commit_sha ?? "";
     if (!/^[0-9a-f]{40}$/i.test(sourceCommitSha)) return;
-    const lintOk = artifactResult?.eslint_exit === 0;
-    const typeOk = artifactResult?.tsc_exit === 0;
+    const lintOk = artifactResult.eslint_exit === 0;
+    const typeOk = artifactResult.tsc_exit === 0;
 
     void runCleanupTask(
       () =>

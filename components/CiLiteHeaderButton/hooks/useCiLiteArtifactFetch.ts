@@ -10,8 +10,8 @@ import {
   parseCiLiteArtifactJson,
   readCiLiteArtifactPayloadCandidate,
   resolveCiLiteArtifactRequest,
-  getCiLiteWorkflowErrorMessage,
-} from "./useCiLiteWorkflowHelpers";
+} from "./useCiLiteWorkflowArtifactHelpers";
+import { getCiLiteWorkflowErrorMessage } from "./useCiLiteWorkflowLookupHelpers";
 import type { CiLiteArtifactResult } from "./ciLiteWorkflow.contracts";
 
 type UseCiLiteArtifactFetchParams = {
@@ -94,6 +94,9 @@ export function useCiLiteArtifactFetch({
 
         const jsonCandidate = readCiLiteArtifactPayloadCandidate(data);
         const artifactJson = parseCiLiteArtifactJson(jsonCandidate);
+        if (artifactJson.github_run_id !== undefined && artifactJson.github_run_id !== workflowRunId) {
+          throw new Error("CI-Lite-Artefakt gehört zu einem anderen Workflow-Lauf.");
+        }
         if (!cancelled) {
           setArtifactResult({ ...artifactJson, githubRepo, workflowId, runId: workflowRunId });
         }

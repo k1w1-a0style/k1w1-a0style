@@ -1,11 +1,4 @@
 import {
-  resolveCiLiteArtifactRequest,
-  buildArtifactFetchContextKey,
-  readCiLiteArtifactPayloadCandidate,
-  type ArtifactFetchContextInput,
-  type CiLiteArtifactJson,
-} from "./useCiLiteWorkflowArtifactHelpers";
-import {
   resolveCiLitePendingRunMessage,
   resolveHydratedCiLiteStepInfo,
   resolveCiLiteCompletionErrorText,
@@ -35,9 +28,6 @@ export {
 } from "./useCiLiteWorkflowContracts";
 
 export {
-  resolveCiLiteArtifactRequest,
-  buildArtifactFetchContextKey,
-  readCiLiteArtifactPayloadCandidate,
   resolveCiLitePendingRunMessage,
   resolveHydratedCiLiteStepInfo,
   resolveCiLiteCompletionErrorText,
@@ -54,8 +44,6 @@ export {
 };
 
 export type {
-  ArtifactFetchContextInput,
-  CiLiteArtifactJson,
   CiLiteStepInfo,
 };
 
@@ -110,25 +98,4 @@ export const resolveCiLiteLogLines = (params: {
   }
   if (!params.logs || params.logs.length === 0) return [];
   return params.logs.map((entry) => entry.message);
-};
-
-export const parseCiLiteArtifactJson = (payload: unknown): CiLiteArtifactJson => {
-  if (!payload || typeof payload !== "object") {
-    throw new Error("Artifact JSON missing or invalid");
-  }
-
-  const src = payload as Record<string, unknown>;
-  const readNum = (k: "eslint_exit" | "tsc_exit"): number | undefined =>
-    typeof src[k] === "number" ? src[k] : undefined;
-  const readSha = (k: "source_commit_sha" | "source_sha" | "github_sha"): string | undefined =>
-    typeof src[k] === "string" ? src[k].trim() || undefined : undefined;
-
-  return {
-    ok: typeof src.ok === "boolean" ? src.ok : Boolean(src.ok),
-    eslint_exit: readNum("eslint_exit"),
-    tsc_exit: readNum("tsc_exit"),
-    source_commit_sha: readSha("source_commit_sha"),
-    source_sha: readSha("source_sha"),
-    github_sha: readSha("github_sha"),
-  };
 };

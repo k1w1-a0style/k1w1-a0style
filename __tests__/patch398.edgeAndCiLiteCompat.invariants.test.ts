@@ -16,11 +16,4 @@ describe("patch 398 invariants", () => {
     expect(src).not.toContain("requireAdminAuth");
     expect(src).not.toContain("withErrorSanitization");
   });
-
-  it("CI Lite artifact consumer accepts compatibility SHA fields", () => {
-    const src = read("components/CiLiteHeaderButton/hooks/useCiLiteWorkflowArtifactHelpers.ts");
-    expect(src).toContain("source_commit_sha");
-    expect(src).toContain("source_sha");
-    expect(src).toContain("github_sha");
-  });
 });
