@@ -1,3 +1,4 @@
+<stdin>:14: SyntaxWarning: invalid escape sequence '\.'
 name: Isolated Supabase phase 2 acceptance
 
 on:
@@ -72,7 +73,12 @@ jobs:
               method: 'POST', body: { email, password },
             })).json();
             await http('/auth/v1/user', { bearer: auth.access_token });
-            await http('/functions/v1/preview_page', { expected: 400 });
+            for (let attempt = 1; attempt <= 3; attempt += 1) {
+              const response = await http('/functions/v1/preview_page', { expected: [400,503] });
+              if (response.status === 400) break;
+              if (attempt === 3) throw new Error('Preview edge worker remained unavailable (HTTP 503)');
+              await new Promise(resolve => setTimeout(resolve, 3500));
+            }
             const saved = await (await http('/functions/v1/save_preview', {
               method: 'POST',
               bearer: auth.access_token,
@@ -92,3 +98,10 @@ jobs:
           }
           run().catch((error) => { console.error(error.message); process.exitCode = 1; });
           NODE
+      - name: Identify preview worker startup failure
+        if: failure()
+        run: |
+          container="$(docker ps -a --format '{{.Names}}' | grep -m1 '^supabase_edge_runtime_' || true)"
+          if [[ -n "$container" ]]; then
+            docker logs --tail 100 "$container" 2>&1 | grep -Ei 'boot error|failed to|could not|not found|certificate|module' | sed -E 's/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/[JWT]/g' | tail -35 || true
+          fi
