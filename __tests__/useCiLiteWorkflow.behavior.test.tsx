@@ -1244,7 +1244,7 @@ describe("useCiLiteWorkflow behavior", () => {
         branch: "main",
         sha: SHA,
         checkoutVerified: true,
-        runAtMs: NOW,
+        runAtMs: Date.parse("2026-03-19T00:00:05Z"),
         workflowId: "k1w1-ci-lite.yml",
         jobId: "job-123",
         runId: 321,

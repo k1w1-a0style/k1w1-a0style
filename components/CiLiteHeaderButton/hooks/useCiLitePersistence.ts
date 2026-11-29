@@ -66,7 +66,7 @@ type UseCiLitePersistenceSnapshotParams = {
     id: number;
     status: string;
     conclusion?: string | null;
-    head_sha?: string;
+    updated_at: string;
   } | null;
   workflowId: string;
   runId: number | null;
@@ -96,7 +96,8 @@ export function useCiLitePersistenceSnapshot({
       artifactResult.workflowId !== workflowId || artifactResult.runId !== runId) return;
     if (artifactResult.ref && artifactResult.ref !== targetRef.trim()) return;
     const sourceCommitSha = artifactResult.source_commit_sha ?? "";
-    if (!/^[0-9a-f]{40}$/i.test(sourceCommitSha)) return;
+    const runAtMs = Date.parse(workflowRun.updated_at);
+    if (!/^[0-9a-f]{40}$/i.test(sourceCommitSha) || !Number.isFinite(runAtMs) || runAtMs <= 0) return;
     const lintOk = artifactResult.eslint_exit === 0;
     const typeOk = artifactResult.tsc_exit === 0;
 
@@ -111,7 +112,7 @@ export function useCiLitePersistenceSnapshot({
               branch: (targetRef || branch || "").trim(),
               sha: sourceCommitSha,
               checkoutVerified: true,
-              runAtMs: Date.now(),
+              runAtMs,
               workflowId,
               jobId,
               runId: workflowRun?.id ?? null,
