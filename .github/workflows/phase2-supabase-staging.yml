@@ -27,7 +27,7 @@ jobs:
           cd "$stack"
           sed -i '1i project_id = "k1w1-phase2-local"' supabase/config.toml
           printf '\n[db.seed]\nenabled = false\n' >> supabase/config.toml
-          if ! npx --yes supabase@2.72.7 start -x studio,imgproxy,logflare,vector > "$RUNNER_TEMP/start-supabase.log" 2>&1; then
+          if ! npx --yes supabase@2.72.7 start -x studio,imgproxy,logflare,vector,mailpit > "$RUNNER_TEMP/start-supabase.log" 2>&1; then
             grep -Ei 'error|SQLSTATE|Applying migration|failed|permission denied' "$RUNNER_TEMP/start-supabase.log" | tail -45 || true
             exit 1
           fi
