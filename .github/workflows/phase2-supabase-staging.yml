@@ -1,0 +1,94 @@
+name: Isolated Supabase phase 2 acceptance
+
+on:
+  push:
+    branches: [integration/phase2-supabase]
+
+permissions:
+  contents: read
+
+jobs:
+  supabase-stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v4
+        with:
+          node-version: "20"
+      - name: Start a local Supabase stack with repository migrations
+        run: |
+          set -euo pipefail
+          stack="$RUNNER_TEMP/k1w1-supabase"
+          mkdir -p "$stack"
+          cp -R supabase "$stack/supabase"
+          cd "$stack"
+          sed -i '1i project_id = "k1w1-phase2-local"' supabase/config.toml
+          printf '\n[db.seed]\nenabled = false\n' >> supabase/config.toml
+          if ! npx --yes supabase@2.72.7 start -x studio,imgproxy,logflare,vector > "$RUNNER_TEMP/start-supabase.log" 2>&1; then
+            grep -Ei 'error|SQLSTATE|Applying migration|failed|permission denied' "$RUNNER_TEMP/start-supabase.log" | tail -45 || true
+            exit 1
+          fi
+          npx --yes supabase@2.72.7 status -o json > "$RUNNER_TEMP/k1w1-supabase-status.json"
+          echo "Local stack started using the repository migration chain."
+      - name: Check local Auth, build schema and preview edge contracts
+        run: |
+          node <<'NODE'
+          const { readFileSync } = require('node:fs');
+          const { randomBytes } = require('node:crypto');
+          const status = JSON.parse(readFileSync(process.env.RUNNER_TEMP + '/k1w1-supabase-status.json', 'utf8'));
+          const origin = new URL(status.API_URL);
+          if (origin.hostname !== '127.0.0.1' && origin.hostname !== 'localhost') {
+            throw new Error('Acceptance is restricted to the local Supabase stack');
+          }
+          async function http(path, { method = 'GET', body, apiKey = status.ANON_KEY, bearer = apiKey, expected = 200 } = {}) {
+            const response = await fetch(new URL(path, origin), {
+              method,
+              headers: { apikey: apiKey, authorization: 'Bearer ' + bearer, 'content-type': 'application/json' },
+              body: body === undefined ? undefined : JSON.stringify(body),
+              signal: AbortSignal.timeout(30_000),
+            });
+            if (![].concat(expected).includes(response.status)) {
+              throw new Error(path + ' returned HTTP ' + response.status + ' (expected ' + expected + ')');
+            }
+            return response;
+          }
+          async function run() {
+            const service = status.SERVICE_ROLE_KEY;
+            if (!service || !status.ANON_KEY) throw new Error('Local fixture keys unavailable');
+            await http('/rest/v1/build_jobs?select=id,approved_commit_sha,owner_actor', { apiKey: service });
+            await http('/rest/v1/build_jobs?select=id', { expected: [401, 403] });
+            const email = 'phase2-fixture@example.test';
+            const password = randomBytes(24).toString('base64url');
+            await http('/auth/v1/admin/users', {
+              method: 'POST',
+              apiKey: service,
+              expected: [200, 201],
+              body: { email, password, email_confirm: true, app_metadata: { role: 'build_admin' } },
+            });
+            const auth = await (await http('/auth/v1/token?grant_type=password', {
+              method: 'POST', body: { email, password },
+            })).json();
+            await http('/auth/v1/user', { bearer: auth.access_token });
+            await http('/functions/v1/preview_page', { expected: 400 });
+            const saved = await (await http('/functions/v1/save_preview', {
+              method: 'POST',
+              bearer: auth.access_token,
+              body: {
+                name: 'Phase 2 synthetic fixture',
+                files: { 'App.tsx': { type: 'CODE', contents: 'export default function App() { return null; }' } },
+                dependencies: {},
+              },
+            })).json();
+            const preview = new URL(saved.previewUrl);
+            if (saved.ok !== true || preview.searchParams.has('secret') ||
+                preview.searchParams.get('transport') !== 'fragment' ||
+                !new URLSearchParams(preview.hash.slice(1)).get('secret')) {
+              throw new Error('Preview response did not honor the fragment transport contract');
+            }
+            console.log('Local Auth, build schema permissions and preview token creation passed.');
+          }
+          run().catch((error) => { console.error(error.message); process.exitCode = 1; });
+          NODE
