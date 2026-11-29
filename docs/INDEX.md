@@ -13,6 +13,8 @@ Dieser Index ist der **aktive Einstieg**. Er priorisiert Navigation statt Vollte
 5. [reviews/RELEASE_READINESS_CODEX.md](reviews/RELEASE_READINESS_CODEX.md) — aktueller Release-Readiness-Befund
 6. [TODO.md](TODO.md) — offene Punkte / bewusst offene Entscheidungen
 7. [Phase-1-Status](master-work-order/PHASE-01-STATUS.md) — Reparaturen und Verifikation
+8. [Phase-2-Status](master-work-order/PHASE-02-STATUS.md) — Bereinigung, Messwerte und Abnahmen
+9. [Workflow-Inventar](../.github/workflows/README.md) — CI, Managed Templates und Integrationsläufe
 
 ## 2) Betrieb & Verträge
 

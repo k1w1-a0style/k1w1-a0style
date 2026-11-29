@@ -45,16 +45,14 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      - name: Edge Functions Quality Gates
-        run: npm run edge:check
+      - name: Edge Functions typecheck
+        # ESLint above includes the Edge Functions and applies their dedicated rules.
+        run: npm run typecheck:edge
 
-      - name: Tests
-        run: npm run test:silent
-
-      - name: Coverage (summary, non-blocking)
-        if: github.event_name == 'workflow_dispatch'
-        continue-on-error: true
-        run: npm run test:coverage -- --coverageReporters=text-summary --watchAll=false --maxWorkers=2
+      - name: Tests and optional coverage
+        env:
+          RUN_COVERAGE: ${{ github.event_name == 'workflow_dispatch' }}
+        run: bash scripts/run-ci-tests.sh
 
       - name: Expo config smoke test (projectId present)
         shell: bash

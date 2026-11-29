@@ -29,7 +29,7 @@ jobs:
   android-smoke:
     if: github.event_name == 'push' && github.ref == 'refs/heads/codex' && contains(github.event.head_commit.message, '[android-smoke]')
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       EXPO_NO_TELEMETRY: "1"
       EXPO_OFFLINE: "1"
@@ -41,28 +41,6 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - name: Package and verify the Phase 1 patch
-        if: contains(github.event.head_commit.message, '[phase1-artifact]')
-        run: |
-          set -euo pipefail
-          baseline=94edc03039168afc9bd30d0901ffade163d5b663
-          bundle="$RUNNER_TEMP/phase1-patch"
-          clean="$RUNNER_TEMP/phase1-baseline"
-          patch="$bundle/k1w1-patch-787-foundation-repair.patch"
-          mkdir -p "$bundle/docs/patches" smoke-artifacts
-          git diff --binary "$baseline" HEAD > "$patch"
-          cp docs/patches/patch_787.md "$bundle/docs/patches/"
-          git worktree add --detach "$clean" "$baseline"
-          (
-            cd "$clean"
-            bash "$GITHUB_WORKSPACE/scripts/check_patch_artifact.sh" "$patch"
-          )
-          git worktree remove "$clean"
-          (
-            cd "$bundle"
-            zip -q "$GITHUB_WORKSPACE/smoke-artifacts/k1w1-a0style_patch_787.zip" "${patch##*/}" docs/patches/patch_787.md
-          )
-          unzip -tq smoke-artifacts/k1w1-a0style_patch_787.zip
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v4
         with:
           node-version: "20"
@@ -104,8 +82,13 @@ jobs:
           keytool -genkeypair -keystore "$RUNNER_TEMP/smoke.jks" -storepass android -keypass android -alias smoke -keyalg RSA -validity 30 -dname "CN=K1W1 CI Smoke"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/smoke.jks" --ks-pass pass:android --out smoke-artifacts/K1W1_A0STYLE_Test.apk "$unsigned"
           "$tools/apksigner" verify smoke-artifacts/K1W1_A0STYLE_Test.apk
-      - name: Android 15 and 10 launch and restart smoke
-        timeout-minutes: 23
+      - name: Set up isolated UI automation
+        run: |
+          python3 -m venv "$RUNNER_TEMP/android-ui"
+          "$RUNNER_TEMP/android-ui/bin/pip" install --disable-pip-version-check uiautomator2==3.7.1
+          echo "ANDROID_UI_PYTHON=$RUNNER_TEMP/android-ui/bin/python" >> "$GITHUB_ENV"
+      - name: Android 15 and 10 smoke
+        timeout-minutes: 39
         run: bash scripts/android-foundation-smoke.sh smoke-artifacts/K1W1_A0STYLE_Test.apk smoke-artifacts
       - name: Upload Android test APK and smoke evidence
         if: always()
@@ -115,3 +98,52 @@ jobs:
           path: smoke-artifacts/
           if-no-files-found: error
           retention-days: 7
+
+  eas-auth:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex' && contains(github.event.head_commit.message, '[eas-auth]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v4
+        with:
+          node-version: "20"
+      - name: Check EAS login without building
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${EXPO_TOKEN:-}" ]]; then
+            echo "::error::This repository has no available EXPO_TOKEN for the authentication check."
+            exit 1
+          fi
+          npx --yes --package=eas-cli@16.32.0 eas whoami > "$RUNNER_TEMP/eas-whoami.txt"
+          echo "EAS accepted the configured authentication."
+
+  backend-smoke:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex' && contains(github.event.head_commit.message, '[backend-smoke]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17.5-alpine
+        env:
+          POSTGRES_DB: k1w1_integration
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Verify the build lifecycle migration on isolated PostgreSQL
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: ${{ job.services.postgres.ports['5432'] }}
+          PGUSER: postgres
+          PGDATABASE: k1w1_integration
+        run: psql -X -f supabase/tests/build_dispatch_lifecycle.sql

@@ -62,6 +62,11 @@ for api in 35 29; do
     fi
     timeout -k 3s 15s adb -e shell input keyevent 82
     timeout -k 5s 90s adb -e install -g "$apk"
+    {
+      timeout -k 3s 10s adb -e shell getprop ro.build.fingerprint
+      timeout -k 3s 10s adb -e shell getprop ro.product.cpu.abi
+      timeout -k 3s 10s adb -e shell cat /proc/meminfo
+    } > "$evidence/api-$api-device.txt"
     for launch in first restart; do
       prefix="$evidence/api-$api-$launch"
       timeout -k 5s 45s adb -e shell am start -W -n "$package/com.k1w1.a0style.MainActivity" \
@@ -74,8 +79,22 @@ for api in 35 29; do
       grep -qF "$package/com.k1w1.a0style.MainActivity" "$prefix-foreground.txt"
       timeout -k 3s 15s adb -e exec-out screencap -p > "$prefix.png"
       python3 -c 'import pathlib, sys; data = pathlib.Path(sys.argv[1]).read_bytes(); sys.exit(0 if data.startswith(b"\x89PNG\r\n\x1a\n") and data.endswith(b"IEND\xaeB\x60\x82") else 1)' "$prefix.png"
+      timeout -k 3s 12s adb -e shell dumpsys meminfo "$package" > "$prefix-memory.txt"
+      timeout -k 3s 10s adb -e logcat -b crash -d > "$prefix-crash.txt"
+      if grep -Fq "Process: $package," "$prefix-crash.txt"; then
+        printf 'Android API %s reported an app crash\n' "$api" >&2
+        exit 1
+      fi
       printf 'Android API %s %s launch verified\n' "$api" "$launch"
       timeout -k 3s 15s adb -e shell am force-stop "$package"
     done
+    if [[ -n "${ANDROID_UI_PYTHON:-}" ]]; then
+      timeout -k 10s 460s "$ANDROID_UI_PYTHON" scripts/android-foundation-project-smoke.py "$evidence/api-$api-project"
+      timeout -k 3s 10s adb -e logcat -b crash -d > "$evidence/api-$api-project-crash.txt"
+      if grep -Fq "Process: $package," "$evidence/api-$api-project-crash.txt"; then
+        printf 'Android API %s reported an app crash during the project tests\n' "$api" >&2
+        exit 1
+      fi
+    fi
   )
 done

@@ -18,7 +18,15 @@ npm run test:silent
 
 ## 2) Optionale Zusatzchecks (kontextabhaengig)
 
-Ein Push auf `codex` mit `[android-smoke]` im Commit-Betreff erzeugt gezielt einen isolierten Android-Testbuild. Import, Backup und externe Integrationen werden separat geprüft.
+Die CI reagiert bei einem Push auf `codex` auf diese Marker im letzten Commit.
+
+| Marker | Prüfung |
+| --- | --- |
+| `[android-smoke]` | Baut und signiert eine isolierte APK. Emuliert API 29 und 35 und legt Start-, Speicher-, Datei-, ZIP- und Backup-Nachweise ab. |
+| `[backend-smoke]` | Startet eine leere PostgreSQL-Testinstanz und prüft den Build-Lifecycle mit synthetischen Daten und den tatsächlichen SQL-Migrationen. |
+| `[eas-auth]` | Prüft die konfigurierte CI-Anmeldung mit `eas whoami`. Benötigt das vorhandene Repository-Secret `EXPO_TOKEN`. |
+
+Der manuelle CI-Lauf erzeugt Coverage zusammen mit dem obligatorischen Jest-Testlauf. Das [Workflow-Inventar](../.github/workflows/README.md) enthält die Abhängigkeiten und Berechtigungen.
 
 ```bash
 npm run test:e2e:smoke

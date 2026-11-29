@@ -5,7 +5,7 @@
 Stand: **2026-11-24 (Patch 787, Foundation Repair)**
 Zuletzt abgeschlossen: **Patch 787**
 
-Der [Phase-1-Status](docs/master-work-order/PHASE-01-STATUS.md) dokumentiert die Code- und Teststände. `npm run release:ready` bündelt die lokalen Prüfungen und kennzeichnet fehlende Live-Nachweise ausdrücklich.
+Der [Phase-2-Status](docs/master-work-order/PHASE-02-STATUS.md) dokumentiert Codebereinigung, Messwerte und offene Abnahmen. Der [Phase-1-Status](docs/master-work-order/PHASE-01-STATUS.md) dokumentiert die Code- und Teststände. `npm run release:ready` bündelt die lokalen Prüfungen und kennzeichnet fehlende Live-Nachweise ausdrücklich.
 
 ## Schnellstart
 

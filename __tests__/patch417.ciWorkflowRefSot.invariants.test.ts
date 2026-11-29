@@ -52,9 +52,8 @@ describe("Patch 417 CI utility workflow ref SoT invariants", () => {
     expect(ciCore).toContain('required: true');
     expect(ciCore).toContain('ref: ${{ inputs.ref }}');
     expect(ciCore).not.toContain('ref: ${{ inputs.ref || github.ref }}');
-    expect(ciCore).toContain('Coverage (summary, non-blocking)');
-    expect(ciCore).toContain('continue-on-error: true');
-    expect(ciCore).toContain('npm run test:coverage -- --coverageReporters=text-summary --watchAll=false --maxWorkers=2');
+    expect(ciCore).toContain('bash scripts/run-ci-tests.sh');
+    expect(ciCore).toContain("RUN_COVERAGE: ${{ github.event_name == 'workflow_dispatch' }}");
 
     expect(ci).toContain('required: true');
     expect(ci).not.toContain('default: ""');
